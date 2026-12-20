@@ -1,0 +1,66 @@
+# CLAUDE.md — Tollgate
+
+Tollgate is a small OpenAI-compatible LLM gateway in .NET: per-app API keys, daily token budgets, rate limits, provider fallback, usage and cost logging.
+
+Read these before working:
+- `SPEC.md` — what to build, scope per milestone, acceptance criteria. **Source of truth.**
+- `docs/adr/` — decisions already made. Don't contradict them silently.
+- `PROGRESS.md` — where the last session stopped.
+
+## How we work
+- Talk to me in Turkish. Code, comments, commit messages and docs: English.
+- Small steps. One step = one coherent change that builds, passes all tests and is committed. Follow the build order in SPEC §10 unless I say otherwise.
+- Before starting a step, tell me in 2–3 lines what you'll change and how you'll test it.
+- If the SPEC is ambiguous, or a change would deviate from the SPEC or an ADR: stop and ask, or propose a new ADR in `docs/adr/`. Never change scope silently.
+- Commit after each step. Don't push unless I ask.
+- At the end of a session, or when I say "wrap up": update `PROGRESS.md` (done / in progress / next step / open questions) and commit.
+
+## Commands
+- Build: `dotnet build`
+- Test: `dotnet test` (Docker must be running for Testcontainers)
+- Run locally: `dotnet run --project src/Tollgate.AppHost` (gateway + PostgreSQL + MockProvider, Aspire dashboard)
+- Create a tenant: `dotnet run --project src/Tollgate.Gateway -- tenants create --name <name> --daily-limit <tokens> --rpm <n> --aliases <a,b>`
+- Format check: `dotnet format --verify-no-changes`
+
+## Stack and allowed packages
+- .NET 10 (LTS) pinned in `global.json`, latest C#, ASP.NET Core Minimal APIs, `System.Text.Json` only.
+- Package versions pinned centrally in `Directory.Packages.props`.
+- Allowed without asking:
+  - `Aspire.Hosting.*`, `Aspire.Npgsql.EntityFrameworkCore.PostgreSQL`, Aspire ServiceDefaults dependencies
+  - `Npgsql.EntityFrameworkCore.PostgreSQL`, `Microsoft.EntityFrameworkCore.Design`
+  - `Microsoft.Extensions.Http.Resilience`
+  - `Microsoft.ML.Tokenizers`, `Microsoft.ML.Tokenizers.Data.O200kBase`
+  - `OpenTelemetry.*`, `Azure.Monitor.OpenTelemetry.AspNetCore`
+  - Tests: xUnit v3, `Microsoft.NET.Test.Sdk`, `Microsoft.AspNetCore.Mvc.Testing`, `Testcontainers.PostgreSql`
+- Ask before adding anything else. In particular: no FluentAssertions (commercial license since v8; use xUnit `Assert`), no mocking library (fakes are hand-written), no MediatR, no Newtonsoft.Json.
+
+## Code rules
+- Feature folders: `Auth/`, `Budget/`, `Routing/`, `Providers/`, `Usage/`, `Endpoints/`, `Data/`, `Cli/`. No repository layer over EF Core, no Clean Architecture project split.
+- Keep `Program.cs` short: each feature registers itself through an extension method (`builder.AddBudget()`, `app.MapChatCompletions()`).
+- Nullable enabled, `TreatWarningsAsErrors`, file-scoped namespaces, records for DTOs.
+- EF Core for schema, migrations and simple queries. Budget reserve / settle / release are explicit SQL (SPEC §5.4).
+- Pass `CancellationToken` through every async call; respect `HttpContext.RequestAborted`.
+- Use `TimeProvider` for all time, so day boundaries are testable.
+- All timeouts and circuit-breaker settings come from configuration (SPEC §5.5).
+- Errors returned to clients use the OpenAI error shape (SPEC §5.1).
+
+## Never
+- Never log or store prompt/completion content, Tollgate API keys or provider keys.
+- Never forward the client's `Authorization` header upstream. Upstream headers are an allow-list (ADR-0001).
+- Never retry the same provider for a chat completion — it can bill twice. Falling back to the next target is the only retry (SPEC §5.5).
+- Never settle or release a reservation against "today": always use the day stored with the reservation (SPEC §5.4).
+- Never call real LLM providers from tests.
+- Never commit secrets. Locally use user-secrets or environment variables.
+
+## Testing
+- Every acceptance criterion in SPEC §7 has at least one integration test named after the behavior, e.g. `Fallback_on_primary_429_uses_secondary`.
+- Integration tests: `WebApplicationFactory` + Testcontainers PostgreSQL + in-process fake providers (a stub `HttpMessageHandler` per provider name that records requests and returns scripted responses). The MockProvider app is for local runs, demos and k6 — not for tests.
+- Budget tests, especially concurrency (criterion 8) and day rollover (criterion 9), run against real PostgreSQL. Never an in-memory database.
+- Tests set small timeouts and breaker thresholds through configuration; no test should wait more than a few seconds.
+- Unit tests for pure logic: estimator, key hashing, pricing, the fallback decision table.
+
+## Definition of done (every step)
+- `dotnet build` with zero warnings, `dotnet test` green, `dotnet format` clean.
+- New behavior is covered by a test.
+- Committed with a Conventional Commit message, e.g. `feat(budget): reserve tokens atomically`.
+- SPEC or an ADR updated if the step changed a decision.
