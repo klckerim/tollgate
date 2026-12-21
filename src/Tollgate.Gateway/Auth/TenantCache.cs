@@ -16,6 +16,7 @@ public sealed class TenantCache : IDisposable
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly TenantCacheOptions _options;
+    private readonly TimeProvider _timeProvider;
     private readonly MemoryCache _valid;
     private readonly MemoryCache _unknown;
 
@@ -23,6 +24,7 @@ public sealed class TenantCache : IDisposable
     {
         _scopeFactory = scopeFactory;
         _options = options.Value;
+        _timeProvider = timeProvider;
         var clock = new TimeProviderClock(timeProvider);
         _valid = new MemoryCache(new MemoryCacheOptions { Clock = clock });
         _unknown = new MemoryCache(new MemoryCacheOptions { Clock = clock, SizeLimit = _options.NegativeSizeLimit });
@@ -45,13 +47,23 @@ public sealed class TenantCache : IDisposable
             return null;
         }
 
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(_options.LookupTimeoutSeconds), _timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         await using var scope = _scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TollgateDbContext>();
-        var row = await db.Tenants
-            .AsNoTracking()
-            .Where(t => t.KeyHash == keyHash)
-            .Select(t => new { t.Id, t.Name, t.DailyTokenLimit, t.RpmLimit, t.AllowedAliases, t.IsActive })
-            .SingleOrDefaultAsync(cancellationToken);
+        TenantRow? row;
+        try
+        {
+            row = await db.Tenants
+                .AsNoTracking()
+                .Where(t => t.KeyHash == keyHash)
+                .Select(t => new TenantRow(t.Id, t.Name, t.DailyTokenLimit, t.RpmLimit, t.AllowedAliases, t.IsActive))
+                .SingleOrDefaultAsync(linked.Token);
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Tenant lookup took longer than {_options.LookupTimeoutSeconds} s.");
+        }
 
         if (row is not { IsActive: true })
         {
@@ -74,6 +86,9 @@ public sealed class TenantCache : IDisposable
         _valid.Dispose();
         _unknown.Dispose();
     }
+
+    private sealed record TenantRow(
+        Guid Id, string Name, long DailyTokenLimit, int RpmLimit, List<string> AllowedAliases, bool IsActive);
 
     /// <summary>Lets the caches' expiry follow <see cref="TimeProvider"/>, so tests can move time.</summary>
     private sealed class TimeProviderClock(TimeProvider timeProvider) : ISystemClock

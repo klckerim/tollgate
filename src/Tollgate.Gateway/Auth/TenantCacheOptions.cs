@@ -13,4 +13,10 @@ public sealed class TenantCacheOptions
 
     /// <summary>Most unknown keys cached at once; beyond it, lookups go to the database.</summary>
     public int NegativeSizeLimit { get; set; } = 10_000;
+
+    /// <summary>
+    /// Longest a tenant lookup may wait for the database before the request fails closed with a 503, so a flood of
+    /// cache misses can't hold requests (and pooled connections) for the full command timeout.
+    /// </summary>
+    public double LookupTimeoutSeconds { get; set; } = 2;
 }

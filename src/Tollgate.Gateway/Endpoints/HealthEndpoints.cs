@@ -13,10 +13,10 @@ public static class HealthEndpoints
         app.MapHealthChecks("/health/live", new HealthCheckOptions
         {
             Predicate = check => check.Tags.Contains(HealthCheckTags.Live),
-        });
+        }).AllowAnonymous();
 
         // Readiness runs every check: the database is reachable and migrations are applied.
-        app.MapHealthChecks("/health/ready");
+        app.MapHealthChecks("/health/ready").AllowAnonymous();
 
         return app;
     }

@@ -9,14 +9,16 @@ public static class AuthExtensions
     {
         builder.Services.AddOptions<TenantCacheOptions>()
             .Bind(builder.Configuration.GetSection(TenantCacheOptions.SectionName))
-            .Validate(o => o.TtlSeconds > 0 && o.NegativeTtlSeconds > 0 && o.NegativeSizeLimit > 0,
-                $"{TenantCacheOptions.SectionName}: TtlSeconds, NegativeTtlSeconds and NegativeSizeLimit must be positive.")
+            .Validate(o => o.TtlSeconds > 0 && o.NegativeTtlSeconds > 0 && o.NegativeSizeLimit > 0 && o.LookupTimeoutSeconds > 0,
+                $"{TenantCacheOptions.SectionName}: all values must be positive.")
             .ValidateOnStart();
 
         builder.Services.AddSingleton<TenantCache>();
         builder.Services.AddAuthentication(ApiKeyAuthenticationHandler.SchemeName)
             .AddScheme<AuthenticationSchemeOptions, ApiKeyAuthenticationHandler>(ApiKeyAuthenticationHandler.SchemeName, null);
-        builder.Services.AddAuthorization();
+        // Every endpoint needs a tenant unless it opts out (the health probes do), so a new route can't be
+        // anonymous by accident.
+        builder.Services.AddAuthorization(options => options.FallbackPolicy = options.DefaultPolicy);
 
         return builder;
     }

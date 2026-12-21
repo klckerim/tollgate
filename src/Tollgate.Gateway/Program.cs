@@ -17,6 +17,7 @@ builder.AddAuth();
 
 var app = builder.Build();
 
+app.UseOpenAiErrorHandler();
 app.UseAuthentication();
 app.UseAuthorization();
 

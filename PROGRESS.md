@@ -57,6 +57,7 @@
 10. Delivery — 10.1 Dockerfile · 10.2 deploy workflow (OIDC), budget alert, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
+- **Pre-auth limiter (from the 3.1 security review, not in SPEC):** a flood of unique, well-formed random keys costs one DB query each (the negative cache only helps for repeated keys). Mitigated in 3.2 by `TenantCache:LookupTimeoutSeconds` (2 s, fails closed). Options: a per-IP limiter in front of authentication in step 7, or accept for v0 and list it in §12. Concurrent misses for the same hash are not coalesced (low value: keys are random).
 - **Step 5.6 (concurrency, AC 8): connection limits.** The test fires 10×N parallel requests. Test connections have pooling off (`PostgresFixture`) and PostgreSQL's default `max_connections` is 100. The test must fail because of budget logic, never because of the connection limit. Options: keep pooling on for the gateway's own connections in tests, or raise `max_connections` on the test container. Decide in step 5.
 - Inject a completion limit when the client sends none? v0: no (SPEC §13); revisit with `estimated_tokens` data.
 - Model ids and prices for Groq and Gemini — set together in step 4.4.
