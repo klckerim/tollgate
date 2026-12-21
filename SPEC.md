@@ -103,7 +103,7 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 
 | Status | `type` | `code` | When |
 |---|---|---|---|
-| 400 | `invalid_request_error` | `invalid_request` | Malformed JSON, missing `model` or `messages`, an invalid `max_completion_tokens` / `max_tokens` / `n` (§5.1), or a single request whose estimate exceeds the tenant's whole daily limit |
+| 400 | `invalid_request_error` | `invalid_request` | Malformed JSON (including a string with an unpaired surrogate escape such as `\ud800`, which can be neither counted nor forwarded), missing `model` or `messages`, an invalid `max_completion_tokens` / `max_tokens` / `n` (§5.1), or a single request whose estimate exceeds the tenant's whole daily limit |
 | 400 | `invalid_request_error` | `stream_not_supported` | `stream: true` (v0) |
 | 401 | `authentication_error` | `invalid_api_key` | Missing, unknown or inactive key |
 | 403 | `permission_error` | `model_not_allowed` | Alias exists but is not allowed for this tenant |

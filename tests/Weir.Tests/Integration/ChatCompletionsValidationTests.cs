@@ -49,6 +49,10 @@ public sealed class ChatCompletionsValidationTests(PostgresFixture postgres)
     [InlineData("""{"model":"fast","model":"smart","messages":[{"role":"user","content":"hi"}]}""")]
     [InlineData("""{"model":"fast","messages":[{"role":"user","content":"hi"}],"stream":"true"}""")]
     [InlineData("""{"model":"fast","messages":[{"role":"user","content":"hi"}],"stream":1}""")]
+    // Unpaired surrogate escapes are valid JSON grammar but no valid string: Weir can neither count nor forward them.
+    [InlineData("""{"model":"fast","messages":[{"role":"user","content":"a\ud800b"}]}""")]
+    [InlineData("""{"model":"fast","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"\udc00"}}]}]}""")]
+    [InlineData("""{"model":"fast","messages":[{"role":"user","content":"hi"}],"tools":[{"\ud83d":1}]}""")]
     public async Task Malformed_request_returns_400_invalid_request(string body)
     {
         await using var gateway = await StartAsync();
@@ -94,6 +98,18 @@ public sealed class ChatCompletionsValidationTests(PostgresFixture postgres)
 
         await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadRequest, "invalid_request_error", "invalid_request");
         gateway.AssertNoUpstreamCalls();
+    }
+
+    [Theory]
+    [InlineData(""","messages":[{"role":"user","content":"\ud83d\ude00 \u00e7\n"}]""")]
+    [InlineData(""","messages":[{"role":"user","content":"hi"}],"tools":[{"\ud83d\ude00":"\"quoted\""}]""")]
+    public async Task Escaped_surrogate_pairs_pass_validation(string fields)
+    {
+        await using var gateway = await StartAsync();
+
+        using var response = await gateway.PostAsync($$"""{"model":"fast"{{fields}}}""");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
     [Theory]

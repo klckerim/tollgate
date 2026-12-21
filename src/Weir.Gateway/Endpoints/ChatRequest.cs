@@ -28,6 +28,13 @@ public sealed class ChatRequest
         JsonNode? root;
         try
         {
+            // First: the duplicate-key check below would throw something other than JsonException on such a key.
+            if (HasUnpairedSurrogate(utf8Json.Span))
+            {
+                error = InvalidRequest("The request body contains a string with an unpaired surrogate escape.");
+                return false;
+            }
+
             // Duplicate keys are rejected: `{"model":"a","model":"b"}` must not mean different things to different parsers.
             root = JsonNode.Parse(utf8Json.Span, documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false });
         }
@@ -81,6 +88,33 @@ public sealed class ChatRequest
         request = new ChatRequest(body, model);
         error = null!;
         return true;
+    }
+
+    /// <summary>
+    /// True when a string or property name has an escape such as <c>\ud800</c> without its other half. That is valid
+    /// JSON grammar but no valid string: reading or re-serializing it throws, so it could be neither estimated nor
+    /// forwarded. Raw invalid UTF-8 is already refused by the parser, so only escaped strings need decoding.
+    /// </summary>
+    /// <exception cref="JsonException">The body isn't valid JSON.</exception>
+    private static bool HasUnpairedSurrogate(ReadOnlySpan<byte> utf8Json)
+    {
+        var reader = new Utf8JsonReader(utf8Json);
+        while (reader.Read())
+        {
+            if (reader.TokenType is JsonTokenType.String or JsonTokenType.PropertyName && reader.ValueIsEscaped)
+            {
+                try
+                {
+                    _ = reader.GetString();
+                }
+                catch (InvalidOperationException)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static ApiError InvalidRequest(string message) => ApiError.InvalidRequest(message);
