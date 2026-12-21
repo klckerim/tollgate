@@ -19,6 +19,12 @@ public sealed class GatewayOptions
     /// Larger (decompressed) provider responses fail the attempt, so a misbehaving provider can't exhaust memory.
     /// </summary>
     public long MaxResponseBodyBytes { get; set; } = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// Completion tokens reserved when the request sets neither <c>max_completion_tokens</c> nor <c>max_tokens</c>
+    /// (SPEC §5.1).
+    /// </summary>
+    public long DefaultCompletionReserve { get; set; } = 512;
 }
 
 public sealed class AliasTarget

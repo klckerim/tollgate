@@ -1,7 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-21 — SPEC review (→ v0.3), v0 plan, steps 1–3 done, step 4 up to 4.3 done (forwarding to the alias's first target). Stopped on purpose before 4.4: it needs real model ids, prices and provider keys from the user. Branch `feat/v0`, last commit `672aa41`, pushed; CI green on every commit through `672aa41`. CI with the Aspire bundle: ~13 s on a cache miss, ~3 s from cache. 135/135 tests green locally.
+2026-12-21 (later) — rename verified (verify full 135/135, CI run 50750667279 green, remote `klckerim/weir`), SPEC v0.4 `0e7ae33`, step 5.1 estimator. Earlier: SPEC review (→ v0.3), v0 plan, steps 1–3 done, step 4 up to 4.3 done (forwarding to the alias's first target). Stopped on purpose before 4.4: it needs real model ids, prices and provider keys from the user. Branch `feat/v0`, last commit `672aa41`, pushed; CI green on every commit through `672aa41`. CI with the Aspire bundle: ~13 s on a cache miss, ~3 s from cache. 135/135 tests green locally.
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -21,6 +21,7 @@
 - Step 4.1 `26a33d2` — `GatewayOptions` + startup validation, `AliasCatalog`, BaseUrl normalization; appsettings has the SPEC base URLs (no keys, no aliases); Development has a `mock` provider/alias.
 - Step 4.2 `1080a52` — body limit (413, Content-Length and chunked), JSON validation (400), `stream: true` (400), 404/403 alias checks.
 - Step 4.3 `672aa41` — named HttpClient per provider (no client timeout, no redirects, decompression, no cookies, response cap `MaxResponseBodyBytes`), header allow-lists both ways, model rewrite, `x-weir-*` headers, first target only: failures → 502 `upstream_unavailable`, other 4xx passed through (non-JSON wrapped as `upstream_client_error`). Review fixes: https required for providers with a key (except loopback), duplicate JSON keys and non-boolean `stream` → 400. 135/135 tests green.
+- Step 5.1 — `Budget/TokenEstimator` (`o200k_base`, Microsoft.ML.Tokenizers 3.0.0, MIT): text content and text parts of all messages plus earlier tool-call names/arguments; completion budget `max_completion_tokens` ?? `max_tokens` ?? `DefaultCompletionReserve` (512, validated > 0); special-token text (`<|endoftext|>`) counted as text (mutation-checked); total saturates. Known-answer tests pin the encoding (Turkish/Japanese counts differ under cl100k). Not wired yet (5.3). 166/166 tests green.
 - Step 1 verification: `scripts/verify.sh full` → format clean, build 0 warnings, 2/2 tests green — locally and in CI (run 50706728500 on `265157e`, success). AC 17 met for pushes; the PR trigger is exercised once a PR is opened.
 
 ## Decisions and gotchas from step 1
@@ -59,13 +60,19 @@
 - **Step 5.6 requirement (from the user):** the concurrency test must fail only because of budget logic, never because of PostgreSQL's connection limit. How (gateway pooling on in tests vs. higher `max_connections` on the test container) is decided in step 5.
 - Process: after each step `scripts/verify.sh full` → commit → push; 3–5 bullets in `.notes/interview-notes.md` (gitignored, never committed). Notes are up to date through 4.3.
 
+## Awaiting the user's decision (from the 5.1 review)
+- **`n` > 1** multiplies completion tokens but the estimate ignores it — a cheap budget bypass. Recommendation: reserve completion budget × `n` (saturating), `n` must be a positive integer.
+- **Invalid `max_tokens` / `max_completion_tokens`** (`100000.0`, `1e5`, `"100000"`, > Int64) fall back to 512 today while the body goes upstream unchanged; a lenient provider could honour them. Recommendation: 400 `invalid_request` in `ChatRequest` unless absent, `null` or a positive integer.
+- **Tokenizer CPU:** 4 MiB without whitespace takes ~1.4–1.8 s to count (prose: ~14 ms per 550 KB); chunking only gets it to ~0.4–0.6 s. Recommendation: count exactly up to a character cap and bound the rest by its UTF-8 byte count (tokens ≤ bytes), over-reserving only very large prompts.
+
 ## SPEC v0.4 (approved by the user, 2026-12-21)
 - `TenantCache:LookupTimeoutSeconds` (2 s), `MaxResponseBodyBytes` (16 MiB), https for providers with a key (loopback excepted) and the Development-only `mock` alias are now in SPEC §5.1 / §5.2 / §5.5.
 - Per-IP limiter moved from v1 to v0 (step 7.2, AC 16b), with forwarded headers off by default, `ForwardLimit` = 1 and an explicit `KnownNetworks` list (startup fails if enabled and empty). Production on Container Apps trusts `0.0.0.0/0` + `::/0` explicitly because only the ingress can reach the container; checked after the first deploy with spoofed `X-Forwarded-For` values (SPEC §9).
 - **Known gap until step 6:** an upstream response over `MaxResponseBodyBytes` is buffered inside `HttpClient.SendAsync`, so its status is lost and 4.3 answers it as `upstream_unavailable`. SPEC §5.1 now says an oversized **2xx** is `upstream_invalid_response` with no fallback (the provider billed). Step 6 must read headers first (`HttpCompletionOption.ResponseHeadersRead`) and cap the body read itself.
 
 ## Next step
-- Step 5.1 (estimator).
+- Step 5.1 is committed (see Done). Waiting on the user for the estimator questions below, then step 5.2.
+- **Carry into 5.3 (from the 5.1 review):** touch the tokenizer once at startup in `AddBudget()` so the first request doesn't pay the vocabulary load and a broken data package fails the boot; reject an estimate above the tenant's limit before the reserve SQL, so `used + reserved + @estimate` can't overflow `bigint` (`max_tokens` up to `long.MaxValue` is accepted by the estimator).
 - Step 4.4 in parallel: Claude researches current Groq/Gemini model ids and prices and proposes `fast` (cheap/fast on both providers) and `writer` (stronger model); after the user approves, they go into `appsettings.json` + `Pricing`. The user puts the provider keys into user-secrets (`Weir:Providers:primary:ApiKey`, `…:secondary:ApiKey`); then a manual smoke test against both providers.
 
 ## v0 plan (each sub-step: green build, green tests, one commit)

@@ -102,6 +102,17 @@ public sealed class GatewayOptionsTests
         AssertFails(options, "MaxResponseBodyBytes");
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Default_completion_reserve_must_be_positive(long tokens)
+    {
+        var options = ValidOptions();
+        options.DefaultCompletionReserve = tokens;
+
+        AssertFails(options, "DefaultCompletionReserve");
+    }
+
     [Fact]
     public void Alias_catalog_keeps_targets_in_fallback_order_and_is_case_sensitive()
     {

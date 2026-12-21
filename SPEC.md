@@ -158,7 +158,7 @@ Middleware order on `/v1/*` (chat completions and models): forwarded headers →
 
 Day = UTC calendar day. Table: `daily_usage(tenant_id, day, used_tokens, reserved_tokens)`, primary key `(tenant_id, day)`.
 
-1. **Estimate** = prompt tokens (local tokenizer, `o200k_base`, text content of all messages) + completion budget (§5.1). Non-text parts (images) and tool definitions are not estimated in v0; settlement corrects the total.
+1. **Estimate** = prompt tokens (local tokenizer, `o200k_base`, text content of all messages, including the names and arguments of earlier tool calls; special-token text such as `<|endoftext|>` counts as ordinary text, because that is how a provider bills it) + completion budget (§5.1). Non-text parts (images) and tool definitions are not estimated in v0; settlement corrects the total.
    If the estimate alone exceeds `daily_token_limit` → `400 invalid_request` (the request can never fit; a 429 with `Retry-After` would be misleading). This pre-check uses the cached tenant; the reserve statement checks the limit again and doesn't rely on it.
 2. **Reserve** — a single statement that creates today's row if needed and reserves in the same step. Each path does its own limit check: the `INSERT` path through `SELECT … WHERE`, the conflict path through `DO UPDATE … WHERE`.
    ```sql

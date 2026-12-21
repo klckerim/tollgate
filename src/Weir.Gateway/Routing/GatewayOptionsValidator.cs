@@ -56,6 +56,11 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
             errors.Add("Weir:MaxResponseBodyBytes must be between 1 and 2147483647.");
         }
 
+        if (options.DefaultCompletionReserve <= 0)
+        {
+            errors.Add("Weir:DefaultCompletionReserve must be positive.");
+        }
+
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);
     }
 }
