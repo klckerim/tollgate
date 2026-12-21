@@ -8,6 +8,9 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
     /// <summary>Kestrel's default <c>MaxRequestBodySize</c>; above it Kestrel rejects the body before Weir sees it.</summary>
     private const long KestrelMaxRequestBodyBytes = 30_000_000;
 
+    /// <summary>An hour: anything longer is a misconfiguration, not a timeout.</summary>
+    private const double MaxTimeoutSeconds = 3600;
+
     public ValidateOptionsResult Validate(string? name, GatewayOptions options)
     {
         var errors = new List<string>();
@@ -88,6 +91,16 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
         if (options.EstimatorExactCountMaxChars <= 0)
         {
             errors.Add("Weir:EstimatorExactCountMaxChars must be positive.");
+        }
+
+        if (options.Timeouts.AttemptSeconds is not (> 0 and <= MaxTimeoutSeconds))
+        {
+            errors.Add($"Weir:Timeouts:AttemptSeconds must be greater than 0 and at most {MaxTimeoutSeconds}.");
+        }
+
+        if (options.Timeouts.OverallSeconds is not (> 0 and <= MaxTimeoutSeconds))
+        {
+            errors.Add($"Weir:Timeouts:OverallSeconds must be greater than 0 and at most {MaxTimeoutSeconds}.");
         }
 
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);

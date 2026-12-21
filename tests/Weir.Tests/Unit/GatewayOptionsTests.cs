@@ -124,6 +124,31 @@ public sealed class GatewayOptionsTests
         AssertFails(options, "EstimatorExactCountMaxChars");
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(3601)]
+    [InlineData(double.NaN)]
+    public void Timeouts_must_be_positive_and_at_most_an_hour(double seconds)
+    {
+        var attempt = ValidOptions();
+        attempt.Timeouts.AttemptSeconds = seconds;
+        var overall = ValidOptions();
+        overall.Timeouts.OverallSeconds = seconds;
+
+        AssertFails(attempt, "Weir:Timeouts:AttemptSeconds");
+        AssertFails(overall, "Weir:Timeouts:OverallSeconds");
+    }
+
+    [Fact]
+    public void Timeouts_default_to_the_spec_values()
+    {
+        var timeouts = new GatewayOptions().Timeouts;
+
+        Assert.Equal(TimeSpan.FromSeconds(30), timeouts.Attempt);
+        Assert.Equal(TimeSpan.FromSeconds(60), timeouts.Overall);
+    }
+
     [Fact]
     public void Price_must_name_a_configured_provider()
     {

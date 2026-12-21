@@ -157,6 +157,9 @@ public sealed partial class ChatCompletionHandler(
         }
 
         var estimated = new BilledTokens(estimate.PromptTokens, estimate.CompletionTokens);
+        // The overall deadline covers all attempts (SPEC §5.5); an attempt sees it and the client leaving as one token.
+        using var deadline = new CancellationTokenSource(options.Value.Timeouts.Overall, timeProvider);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(aborted, deadline.Token);
         // Null after an attempt was settled at the estimate: the next target needs a reservation of its own.
         Reservation? held = reservation;
         // The attempt in flight, until its outcome has been applied to the budget.
@@ -167,6 +170,27 @@ public sealed partial class ChatCompletionHandler(
             for (var index = 0; index < targets.Count; index++)
             {
                 var target = targets[index];
+                if (index > 0 && stop.IsCancellationRequested)
+                {
+                    // The client left or the deadline expired between attempts; a carried-over reservation was never
+                    // used, and the attempts already billed stay counted.
+                    finished = true;
+                    var gone = aborted.IsCancellationRequested;
+                    var log = gone
+                        ? Log(call, ClientClosedRequest, ClientDisconnected)
+                        : Log(call, UpstreamUnavailable.StatusCode, UpstreamUnavailable.Code);
+                    if (held is null)
+                    {
+                        await logWriter.WriteAsync(log);
+                    }
+                    else
+                    {
+                        await ReleaseAsync(held, log);
+                    }
+
+                    return gone ? Results.Empty : UpstreamUnavailable.ToResult();
+                }
+
                 if (held is null)
                 {
                     var (again, rejected) = await ReserveAgainAsync(context, call, estimate.Total);
@@ -178,27 +202,27 @@ public sealed partial class ChatCompletionHandler(
 
                     held = again!;
                 }
-                else if (index > 0 && aborted.IsCancellationRequested)
-                {
-                    // The client left between attempts; the carried-over reservation was never used.
-                    finished = true;
-                    await ReleaseAsync(held, Log(call, ClientClosedRequest, ClientDisconnected));
-                    return Results.Empty;
-                }
 
                 attempt = forwarder.Prepare(target, request.Body);
                 call.Target = target;
                 call.Attempts++;
-                var result = await forwarder.SendAsync(attempt, aborted);
+                var result = await forwarder.SendAsync(attempt, stop.Token);
 
                 if (result.Outcome == AttemptOutcome.Cancelled)
                 {
-                    // The client left: the call is cancelled, but the provider may already have billed (ADR-0003).
+                    // The client left or the deadline expired: the call is cancelled, but the provider may already
+                    // have billed it (ADR-0003). No fallback either way.
                     finished = true;
-                    await FinishAsync(
-                        call, held, AttemptDecision.ForAbandoned(result.RequestSent), estimated,
-                        ClientClosedRequest, ClientDisconnected);
-                    return Results.Empty;
+                    var abandoned = AttemptDecision.ForAbandoned(result.RequestSent);
+                    if (aborted.IsCancellationRequested)
+                    {
+                        await FinishAsync(call, held, abandoned, estimated, ClientClosedRequest, ClientDisconnected);
+                        return Results.Empty;
+                    }
+
+                    LogDeadlineExpired(logger, target.Provider, result.RequestSent);
+                    await FinishAsync(call, held, abandoned, estimated, UpstreamUnavailable.StatusCode, UpstreamUnavailable.Code);
+                    return UpstreamUnavailable.ToResult();
                 }
 
                 var (decision, reported) = Decide(target, result);
@@ -276,7 +300,7 @@ public sealed partial class ChatCompletionHandler(
     {
         if (result.Response is not { } upstream)
         {
-            LogUpstreamFailed(logger, result.Error, target.Provider, result.RequestSent);
+            LogUpstreamFailed(logger, result.Error, target.Provider, result.TimedOut, result.RequestSent);
             return (AttemptDecision.ForNoResponse(result.RequestSent), null);
         }
 
@@ -528,8 +552,16 @@ public sealed partial class ChatCompletionHandler(
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Upstream call to {Provider} got no response (request sent: {RequestSent})")]
-    private static partial void LogUpstreamFailed(ILogger logger, Exception? exception, string provider, bool requestSent);
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "Upstream call to {Provider} got no response (timed out: {TimedOut}, request sent: {RequestSent})")]
+    private static partial void LogUpstreamFailed(
+        ILogger logger, Exception? exception, string provider, bool timedOut, bool requestSent);
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "Overall deadline expired during the call to {Provider} (request sent: {RequestSent}); answering 502")]
+    private static partial void LogDeadlineExpired(ILogger logger, string provider, bool requestSent);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Upstream {Provider} answered {StatusCode} with a body that couldn't be read")]
     private static partial void LogUpstreamUnreadable(ILogger logger, Exception? exception, string provider, int statusCode);

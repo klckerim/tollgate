@@ -37,6 +37,26 @@ public sealed class GatewayOptions
     /// a huge prompt can't cost seconds of CPU (SPEC §5.4).
     /// </summary>
     public int EstimatorExactCountMaxChars { get; set; } = 262_144;
+
+    /// <summary>Per-attempt timeout and overall deadline (SPEC §5.5).</summary>
+    public TimeoutOptions Timeouts { get; set; } = new();
+}
+
+/// <summary>
+/// Seconds as fractional numbers, so tests can use small values. Both are measured with the app's
+/// <see cref="TimeProvider"/>.
+/// </summary>
+public sealed class TimeoutOptions
+{
+    /// <summary>One upstream call, from sending the request to the last byte of the response.</summary>
+    public double AttemptSeconds { get; set; } = 30;
+
+    /// <summary>All attempts of one request together; when it expires the request ends with a 502.</summary>
+    public double OverallSeconds { get; set; } = 60;
+
+    public TimeSpan Attempt => TimeSpan.FromSeconds(AttemptSeconds);
+
+    public TimeSpan Overall => TimeSpan.FromSeconds(OverallSeconds);
 }
 
 /// <summary>USD per million tokens. Output covers every billed output token, thinking tokens included.</summary>

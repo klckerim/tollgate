@@ -27,9 +27,10 @@ public enum AttemptOutcome
 }
 
 /// <param name="RequestSent">The request body was handed to the transport in full (ADR-0003).</param>
+/// <param name="TimedOut">The attempt's own timeout (<c>Weir:Timeouts:AttemptSeconds</c>) fired.</param>
 /// <param name="Error">Why there is no response, or why its body couldn't be read; for logs only.</param>
 public sealed record AttemptResult(
-    AttemptOutcome Outcome, bool RequestSent, UpstreamResponse? Response = null, Exception? Error = null);
+    AttemptOutcome Outcome, bool RequestSent, UpstreamResponse? Response = null, bool TimedOut = false, Exception? Error = null);
 
 /// <summary>
 /// One attempt against one target. Created by <see cref="ProviderForwarder.Prepare"/>; knows whether its body was
@@ -52,7 +53,8 @@ public sealed class UpstreamAttempt
 }
 
 /// <summary>Sends chat-completion attempts (ADR-0001).</summary>
-public sealed class ProviderForwarder(IHttpClientFactory clientFactory, IOptions<GatewayOptions> options)
+public sealed class ProviderForwarder(
+    IHttpClientFactory clientFactory, IOptions<GatewayOptions> options, TimeProvider timeProvider)
 {
     /// <summary>Rewrites <c>model</c> to the target's model id and serializes the body for one attempt.</summary>
     public UpstreamAttempt Prepare(RouteTarget target, JsonObject body)
@@ -66,9 +68,12 @@ public sealed class ProviderForwarder(IHttpClientFactory clientFactory, IOptions
     /// <summary>
     /// Posts the attempt to <c>chat/completions</c> with the provider's key; only allow-listed headers are sent
     /// (ADR-0001). The status is read before the body, and the body is read up to <c>MaxResponseBodyBytes</c> and no
-    /// further (SPEC §5.1). Transport failures and cancellation come back as a result, never as an exception: an
+    /// further (SPEC §5.1). The whole call runs under the attempt timeout (<c>Weir:Timeouts:AttemptSeconds</c>): a
+    /// timeout before the status is a failure without a response, a timeout while reading the body leaves the response
+    /// without one. Transport failures, timeouts and cancellation come back as a result, never as an exception: an
     /// exception means a bug in Weir.
     /// </summary>
+    /// <param name="cancellationToken">The caller's: the client left or the overall deadline expired.</param>
     public async Task<AttemptResult> SendAsync(UpstreamAttempt attempt, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(attempt);
@@ -81,10 +86,12 @@ public sealed class ProviderForwarder(IHttpClientFactory clientFactory, IOptions
         }
 
         var client = clientFactory.CreateClient(ProviderClients.ClientName(target.Provider));
+        using var timeout = new CancellationTokenSource(options.Value.Timeouts.Attempt, timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         HttpResponseMessage response;
         try
         {
-            response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linked.Token);
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
@@ -93,7 +100,8 @@ public sealed class ProviderForwarder(IHttpClientFactory clientFactory, IOptions
         }
         catch (Exception exception) when (IsTransportFailure(exception))
         {
-            return new AttemptResult(AttemptOutcome.NoResponse, attempt.RequestSent, Error: exception);
+            return new AttemptResult(
+                AttemptOutcome.NoResponse, attempt.RequestSent, TimedOut: timeout.IsCancellationRequested, Error: exception);
         }
 
         using (response)
@@ -102,7 +110,7 @@ public sealed class ProviderForwarder(IHttpClientFactory clientFactory, IOptions
             Exception? error = null;
             try
             {
-                body = await ReadCappedAsync(response.Content, options.Value.MaxResponseBodyBytes, cancellationToken);
+                body = await ReadCappedAsync(response.Content, options.Value.MaxResponseBodyBytes, linked.Token);
             }
             catch (Exception) when (cancellationToken.IsCancellationRequested)
             {
@@ -116,7 +124,8 @@ public sealed class ProviderForwarder(IHttpClientFactory clientFactory, IOptions
 
             var upstream = new UpstreamResponse(
                 (int)response.StatusCode, response.Content.Headers.ContentType?.ToString(), response.Headers.RetryAfter, body);
-            return new AttemptResult(AttemptOutcome.Responded, attempt.RequestSent, upstream, error);
+            return new AttemptResult(
+                AttemptOutcome.Responded, attempt.RequestSent, upstream, TimedOut: timeout.IsCancellationRequested, Error: error);
         }
     }
 
@@ -147,7 +156,7 @@ public sealed class ProviderForwarder(IHttpClientFactory clientFactory, IOptions
 
     /// <summary>
     /// Connection errors, resets, corrupt (e.g. bad gzip) responses, and cancellations that didn't come from the
-    /// caller: the provider or the network failed, not Weir.
+    /// caller (the attempt timeout): the provider or the network failed, not Weir.
     /// </summary>
     private static bool IsTransportFailure(Exception exception) =>
         exception is HttpRequestException or IOException or InvalidDataException or OperationCanceledException;
