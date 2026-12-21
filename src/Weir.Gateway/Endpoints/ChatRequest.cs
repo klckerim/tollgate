@@ -21,8 +21,8 @@ public sealed class ChatRequest
     /// <summary>The alias the client asked for.</summary>
     public string Model { get; }
 
-    /// <summary>Parses and validates the body; on failure <paramref name="error"/> is the response to send.</summary>
-    public static bool TryParse(ReadOnlyMemory<byte> utf8Json, out ChatRequest request, out IResult error)
+    /// <summary>Parses and validates the body; on failure <paramref name="error"/> is the error to answer with.</summary>
+    public static bool TryParse(ReadOnlyMemory<byte> utf8Json, out ChatRequest request, out ApiError error)
     {
         request = null!;
         JsonNode? root;
@@ -66,7 +66,7 @@ public sealed class ChatRequest
 
         if (streaming)
         {
-            error = OpenAiErrors.Result(
+            error = new ApiError(
                 StatusCodes.Status400BadRequest, "invalid_request_error", "stream_not_supported",
                 "Streaming is not supported yet. Send the request with \"stream\": false.");
             return false;
@@ -83,6 +83,5 @@ public sealed class ChatRequest
         return true;
     }
 
-    private static IResult InvalidRequest(string message) =>
-        OpenAiErrors.Result(StatusCodes.Status400BadRequest, "invalid_request_error", "invalid_request", message);
+    private static ApiError InvalidRequest(string message) => ApiError.InvalidRequest(message);
 }

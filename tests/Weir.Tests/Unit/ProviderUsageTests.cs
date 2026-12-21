@@ -1,0 +1,76 @@
+using System.Text;
+using Weir.Gateway.Usage;
+
+namespace Weir.Tests.Unit;
+
+/// <summary>SPEC §5.4 step 3: what a provider's <c>usage</c> settles as.</summary>
+public sealed class ProviderUsageTests
+{
+    [Fact]
+    public void Prompt_plus_completion_when_total_is_absent()
+    {
+        Assert.Equal(new BilledTokens(10, 5), Read("""{"usage":{"prompt_tokens":10,"completion_tokens":5}}"""));
+    }
+
+    [Fact]
+    public void Total_above_the_sum_counts_the_difference_as_output()
+    {
+        // Gemini reports thinking tokens only in total_tokens.
+        var billed = Read("""{"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":40}}""");
+
+        Assert.Equal(new BilledTokens(10, 30), billed);
+        Assert.Equal(40, billed!.Value.Total);
+    }
+
+    [Fact]
+    public void Total_below_the_sum_is_ignored()
+    {
+        Assert.Equal(new BilledTokens(10, 5), Read("""{"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":3}}"""));
+    }
+
+    [Fact]
+    public void Other_usage_fields_are_ignored()
+    {
+        var billed = Read("""
+            {"id":"x","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":9,"total_tokens":16,
+             "completion_tokens_details":{"reasoning_tokens":4},"queue_time":0.1}}
+            """);
+
+        Assert.Equal(new BilledTokens(7, 9), billed);
+    }
+
+    [Theory]
+    [InlineData("""{"choices":[]}""")]
+    [InlineData("""{"usage":null}""")]
+    [InlineData("""{"usage":[1,2]}""")]
+    [InlineData("""{"usage":{"completion_tokens":5}}""")]
+    [InlineData("""{"usage":{"prompt_tokens":10}}""")]
+    [InlineData("""{"usage":{"prompt_tokens":-1,"completion_tokens":5}}""")]
+    [InlineData("""{"usage":{"prompt_tokens":1.5,"completion_tokens":5}}""")]
+    [InlineData("""{"usage":{"prompt_tokens":1e2,"completion_tokens":5}}""")]
+    [InlineData("""{"usage":{"prompt_tokens":"10","completion_tokens":5}}""")]
+    [InlineData("""{"usage":{"prompt_tokens":10,"completion_tokens":null}}""")]
+    [InlineData("""{"usage":{"prompt_tokens":99999999999999999999,"completion_tokens":5}}""")]
+    [InlineData("""{"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":-1}}""")]
+    [InlineData("""{"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":"40"}}""")]
+    [InlineData("""{"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":null}}""")]
+    [InlineData("""{"usage":{"prompt_tokens":1,"completion_tokens":1},"usage":{"prompt_tokens":1000,"completion_tokens":1}}""")]
+    [InlineData("""[{"usage":{"prompt_tokens":10,"completion_tokens":5}}]""")]
+    [InlineData("not json")]
+    [InlineData("")]
+    public void Missing_or_invalid_usage_is_null(string body)
+    {
+        Assert.Null(Read(body));
+    }
+
+    [Fact]
+    public void Huge_counts_saturate_instead_of_overflowing()
+    {
+        var billed = Read($$$"""{"usage":{"prompt_tokens":{{{long.MaxValue}}},"completion_tokens":{{{long.MaxValue}}}}}""");
+
+        Assert.Equal(new BilledTokens(long.MaxValue, 0), billed);
+        Assert.Equal(long.MaxValue, billed!.Value.Total);
+    }
+
+    private static BilledTokens? Read(string body) => ProviderUsage.Read(Encoding.UTF8.GetBytes(body));
+}

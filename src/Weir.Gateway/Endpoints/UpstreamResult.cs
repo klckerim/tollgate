@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Weir.Gateway.Providers;
 using Weir.Gateway.Routing;
@@ -8,7 +9,10 @@ namespace Weir.Gateway.Endpoints;
 /// Returns a provider's response to the client: its status and body unchanged, only allow-listed provider headers
 /// (<c>Content-Type</c>, and <c>Retry-After</c> on a 4xx), plus the <c>x-weir-*</c> headers (SPEC §5.1).
 /// </summary>
-public sealed class UpstreamResult(UpstreamResponse upstream, RouteTarget target, int attempts) : IResult
+/// <param name="budgetRemaining">
+/// After settlement, for <c>x-weir-budget-remaining</c> on a 2xx; null when there is none (a 4xx, or a failed settle).
+/// </param>
+public sealed class UpstreamResult(UpstreamResponse upstream, RouteTarget target, int attempts, long? budgetRemaining) : IResult
 {
     public async Task ExecuteAsync(HttpContext context)
     {
@@ -16,7 +20,11 @@ public sealed class UpstreamResult(UpstreamResponse upstream, RouteTarget target
         response.StatusCode = upstream.StatusCode;
         response.Headers["x-weir-provider"] = target.Provider;
         response.Headers["x-weir-model"] = target.Model;
-        response.Headers["x-weir-attempts"] = attempts.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        response.Headers["x-weir-attempts"] = attempts.ToString(CultureInfo.InvariantCulture);
+        if (budgetRemaining is { } remaining && upstream.StatusCode is >= 200 and < 300)
+        {
+            response.Headers["x-weir-budget-remaining"] = remaining.ToString(CultureInfo.InvariantCulture);
+        }
 
         if (upstream.StatusCode is >= 400 and < 500)
         {

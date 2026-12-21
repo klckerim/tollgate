@@ -5,6 +5,7 @@ using Weir.Gateway.Data;
 using Weir.Gateway.Endpoints;
 using Weir.Gateway.Providers;
 using Weir.Gateway.Routing;
+using Weir.Gateway.Usage;
 using Weir.ServiceDefaults;
 
 if (TenantsCli.IsInvocation(args))
@@ -20,6 +21,8 @@ builder.AddAuth();
 builder.AddAliasRouting();
 builder.AddBudget();
 builder.AddProviderClients();
+builder.AddUsage();
+builder.AddChatCompletions();
 
 var app = builder.Build();
 

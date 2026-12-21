@@ -18,11 +18,16 @@ public sealed record RecordedRequest(
 public sealed class FakeProvider : HttpMessageHandler
 {
     private readonly ConcurrentQueue<RecordedRequest> _requests = new();
-    private volatile Func<RecordedRequest, HttpResponseMessage> _respond = _ => Json(HttpStatusCode.OK, """{"ok":true}""");
+    private volatile Func<RecordedRequest, CancellationToken, Task<HttpResponseMessage>> _respond =
+        (_, _) => Task.FromResult(Json(HttpStatusCode.OK, """{"ok":true}"""));
 
     public IReadOnlyList<RecordedRequest> Requests => [.. _requests];
 
-    public FakeProvider RespondWith(Func<RecordedRequest, HttpResponseMessage> respond)
+    public FakeProvider RespondWith(Func<RecordedRequest, HttpResponseMessage> respond) =>
+        RespondWith((request, _) => Task.FromResult(respond(request)));
+
+    /// <summary>Answers asynchronously; the token is the one the gateway's HttpClient passed (cancelled with the call).</summary>
+    public FakeProvider RespondWith(Func<RecordedRequest, CancellationToken, Task<HttpResponseMessage>> respond)
     {
         _respond = respond;
         return this;
@@ -44,6 +49,6 @@ public sealed class FakeProvider : HttpMessageHandler
         var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
         var recorded = new RecordedRequest(request.Method, request.RequestUri, headers, body);
         _requests.Enqueue(recorded);
-        return _respond(recorded);
+        return await _respond(recorded, cancellationToken);
     }
 }

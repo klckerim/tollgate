@@ -42,6 +42,11 @@ public sealed class TokenEstimator
         _maxExactChars = maxExactChars;
     }
 
+    /// <summary>
+    /// Loads the vocabulary now instead of on the first request; <see cref="TokenizerWarmup"/> calls it at startup.
+    /// </summary>
+    public static void Warm() => _ = O200kBase.Value;
+
     /// <exception cref="ArgumentException">
     /// <c>max_completion_tokens</c>, <c>max_tokens</c> or <c>n</c> is invalid; validate with
     /// <see cref="CompletionLimits.TryRead"/> first.
