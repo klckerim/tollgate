@@ -34,6 +34,7 @@ Read these before working:
   - `Microsoft.Extensions.Http.Resilience`
   - `Microsoft.ML.Tokenizers`, `Microsoft.ML.Tokenizers.Data.O200kBase`
   - `OpenTelemetry.*`, `Azure.Monitor.OpenTelemetry.AspNetCore`
+  - Local tools (`dotnet-tools.json`): `dotnet-ef`
   - Tests: xUnit v3, `Microsoft.AspNetCore.Mvc.Testing`, `Testcontainers.PostgreSql`. No VSTest packages (`Microsoft.NET.Test.Sdk`, `xunit.runner.visualstudio`): `dotnet test` and C# Dev Kit both run xunit.v3 natively over MTP.
 - Ask before adding anything else. In particular: no FluentAssertions (commercial license since v8; use xUnit `Assert`), no mocking library (fakes are hand-written), no MediatR, no Newtonsoft.Json.
 

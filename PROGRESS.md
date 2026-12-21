@@ -1,7 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-21 — SPEC review (→ v0.3), v0 plan, step 1 (scaffold) done. Branch: `feat/v0`, pushed.
+2026-12-21 — SPEC review (→ v0.3), v0 plan, step 1 (scaffold) and step 2.1 (schema) done. Branch: `feat/v0`, pushed.
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -10,7 +10,9 @@
   - 1.1 `2f43b24` solution (`Tollgate.slnx`), `global.json`, central packages, warnings as errors, `.editorconfig`, Gateway with `/health/live`, xUnit v3 test project, `scripts/verify.sh`.
   - 1.2 `465b453` hand-written `Tollgate.ServiceDefaults` (OpenTelemetry + liveness check) **without** the standard resilience handler; regression test `Http_clients_do_not_retry_failed_requests` (mutation-checked: with the handler it sees 4 calls and fails).
   - 1.3 `265157e` GitHub Actions CI running `scripts/verify.sh full`.
-- Verification: `scripts/verify.sh full` → format clean, build 0 warnings, 2/2 tests green — locally and in CI (run 50706728500 on `265157e`, success). AC 17 met for pushes; the PR trigger is exercised once a PR is opened.
+- Test packages: `e1cbaa2` dropped `Microsoft.NET.Test.Sdk` + `xunit.runner.visualstudio`; C# Dev Kit Test Explorer still lists and runs all tests (checked by hand).
+- Step 2.1 — schema `d97970d`: `Tenant`, `DailyUsage`, `RequestLog`, `TollgateDbContext` (snake_case names so SPEC §5.4 SQL runs verbatim), check constraints (positive limits, non-negative counters, 32-byte key hash), `Restrict` FKs, `InitialSchema` migration, design-time factory, `dotnet-ef` local tool. Tests: `PostgresFixture` (one container per run, one database per test, pooling off), model/migration drift check (mutation-checked), column names, round trip, unique and check constraints — 12/12 green.
+- Step 1 verification: `scripts/verify.sh full` → format clean, build 0 warnings, 2/2 tests green — locally and in CI (run 50706728500 on `265157e`, success). AC 17 met for pushes; the PR trigger is exercised once a PR is opened.
 
 ## Decisions and gotchas from step 1
 - **`dotnet test` runs on Microsoft.Testing.Platform** (`global.json` → `"test": {"runner": "Microsoft.Testing.Platform"}`). xunit.v3 4.x is MTP-based and the .NET 10 SDK refuses to run MTP projects through VSTest. Consequence: use `dotnet test --solution Tollgate.slnx` / `--project …`, not a positional path; filters use MTP syntax. The VSTest packages (`xunit.runner.visualstudio`, `Microsoft.NET.Test.Sdk`) were removed on 2026-12-21: C# Dev Kit 11.12 has its own MTP client and picks it for projects with `IsTestingPlatformApplication=true` (xunit.v3 sets it).
@@ -20,11 +22,17 @@
 - Package versions: OpenTelemetry 1.22.0, Mvc.Testing 10.0.16, xunit.v3 4.0.4. `Microsoft.Extensions.Http.Resilience` latest 10.x is 10.11.1 (for step 6).
 - Aspire templates are not installed; ServiceDefaults is hand-written. AppHost (step 2.2) needs the `Aspire.AppHost.Sdk` — check its current version then.
 
+## Decisions and gotchas from step 2.1
+- EF Core Design and `dotnet-ef` pinned to **10.0.15**, matching Npgsql.EntityFrameworkCore.PostgreSQL 10.0.4's EF Core dependency; Design 10.0.16 lifted EF Core to 10.0.16 in the gateway only and broke the test build (CS1705). Bump them together with Npgsql. EF Core 11 needs .NET 11.
+- No DB-side defaults for `created_at` / `tenants.id`: time comes from `TimeProvider`, so the explicit SQL in step 5 must pass `created_at`.
+- `Data/Migrations/*.cs` is marked `generated_code` in `.editorconfig`.
+- Test image `postgres:17-alpine`. Docker Desktop once failed to pull it (DNS inside the VM, host DNS fine); a retry worked.
+
 ## In progress
 - Nothing.
 
 ## Next step
-- Step 2.1: entities, `TollgateDbContext`, initial migration, Testcontainers fixture (Docker must be running).
+- Step 2.2: migrate at startup, `/health/ready`, AppHost (gateway + PostgreSQL). Check the current `Aspire.AppHost.Sdk` version first.
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
 1. Scaffold — 1.1 repo plumbing + Gateway + Tests + `/health/live` (+ `UserSecretsId`) · 1.2 ServiceDefaults without the standard resilience handler · 1.3 CI workflow (AC 17)
@@ -39,5 +47,6 @@
 10. Delivery — 10.1 Dockerfile · 10.2 deploy workflow (OIDC), budget alert, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
+- **Step 5.6 (concurrency, AC 8): connection limits.** The test fires 10×N parallel requests. Test connections have pooling off (`PostgresFixture`) and PostgreSQL's default `max_connections` is 100. The test must fail because of budget logic, never because of the connection limit. Options: keep pooling on for the gateway's own connections in tests, or raise `max_connections` on the test container. Decide in step 5.
 - Inject a completion limit when the client sends none? v0: no (SPEC §13); revisit with `estimated_tokens` data.
 - Model ids and prices for Groq and Gemini — set together in step 4.4.
