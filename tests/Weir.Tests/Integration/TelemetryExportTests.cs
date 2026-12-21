@@ -28,15 +28,15 @@ public sealed class TelemetryExportTests(PostgresFixture postgres)
     {
         var connectionString = await postgres.CreateMigratedDatabaseAsync(CancellationToken);
         var key = await TestTenants.CreateAsync(connectionString, "demo", ["fast"], CancellationToken);
-        var metrics = new List<MetricSnapshot>();
-        var spans = new List<Activity>();
+        var exportedMetrics = new LockedCollection<MetricSnapshot>();
+        var exportedSpans = new LockedCollection<Activity>();
         var primary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);
         await using var gateway = new WeirAppFactory(
             connectionString, TestSettings.Gateway(), providers: new Dictionary<string, FakeProvider> { ["primary"] = primary });
         await using var app = gateway.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
         {
-            services.ConfigureOpenTelemetryMeterProvider(provider => provider.AddInMemoryExporter(metrics));
-            services.ConfigureOpenTelemetryTracerProvider(provider => provider.AddInMemoryExporter(spans));
+            services.ConfigureOpenTelemetryMeterProvider(provider => provider.AddInMemoryExporter(exportedMetrics));
+            services.ConfigureOpenTelemetryTracerProvider(provider => provider.AddInMemoryExporter(exportedSpans));
         }));
         using var client = app.CreateClient();
         client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key);
@@ -49,6 +49,10 @@ public sealed class TelemetryExportTests(PostgresFixture postgres)
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.True(app.Services.GetRequiredService<MeterProvider>().ForceFlush(5_000));
         Assert.True(app.Services.GetRequiredService<TracerProvider>().ForceFlush(5_000));
+
+        // Parallel tests keep exporting into the same collections (process-wide sources), so read one snapshot each.
+        var metrics = exportedMetrics.Snapshot();
+        var spans = exportedSpans.Snapshot();
 
         var exported = metrics.Select(m => m.Name).ToHashSet();
         Assert.Contains("weir.requests", exported);
