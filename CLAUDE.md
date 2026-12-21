@@ -12,7 +12,8 @@ Read these before working:
 - Small steps. One step = one coherent change that builds, passes all tests and is committed. Follow the build order in SPEC §10 unless I say otherwise.
 - Before starting a step, tell me in 2–3 lines what you'll change and how you'll test it.
 - If the SPEC is ambiguous, or a change would deviate from the SPEC or an ADR: stop and ask, or propose a new ADR in `docs/adr/`. Never change scope silently.
-- Commit after each step. Don't push unless I ask.
+- After each step: `scripts/verify.sh full` green → commit → push. Stop and ask only for decisions that deviate from SPEC/ADR, new packages, or anything irreversible.
+- After each step, append 3–5 bullets to `.notes/interview-notes.md` (decision, rejected alternative, trade-off, likely interview question). `.notes/` is personal and gitignored: never commit it.
 - At the end of a session, or when I say "wrap up": update `PROGRESS.md` (done / in progress / next step / open questions) and commit.
 
 ## Commands
