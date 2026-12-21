@@ -22,8 +22,13 @@ Read these before working:
   - Tests run on Microsoft.Testing.Platform (`global.json` → `test.runner`) because xunit.v3 4.x is MTP-based and the .NET 10 SDK no longer runs MTP projects through VSTest; pass `--solution` / `--project`, not a positional path.
 - Full local check: `scripts/verify.sh full` (same as CI); `scripts/verify.sh fast` = format + build only.
 - Run locally: `dotnet run --project src/Tollgate.AppHost` (gateway + PostgreSQL + MockProvider, Aspire dashboard). Building the AppHost needs the Aspire CLI bundle in `~/.aspire`; `scripts/verify.sh` installs it on first run (~370 MB).
-- Create a tenant: `dotnet run --project src/Tollgate.Gateway -- tenants create --name <name> --daily-limit <tokens> --rpm <n> --aliases <a,b>`
-  - Also `tenants deactivate --name <name>` and `tenants list`. Uses `ConnectionStrings__tollgate` (or user-secrets with `ASPNETCORE_ENVIRONMENT=Development`); aliases must exist in `Tollgate:Aliases`. stdout carries only the new key (`KEY=$(… tenants create …)`), messages go to stderr; exit codes 0 ok, 1 failed, 2 bad arguments. The CLI never migrates: start the gateway once first.
+- Create a tenant in the local AppHost database (AppHost running; PostgreSQL on `localhost:55432`, password generated once and kept in the AppHost's secrets, which `aspire secret` reads; the AppHost runs as `Production`):
+  ```sh
+  ConnectionStrings__tollgate="Host=localhost;Port=55432;Database=tollgate;Username=postgres;Password=$(dotnet dnx --yes aspire.cli@17.0.2 -- secret get Parameters:postgres-password --environment Production --apphost src/Tollgate.AppHost/Tollgate.AppHost.csproj)" \
+    dotnet run -v q --project src/Tollgate.Gateway -- tenants create --name demo --daily-limit 200000 --rpm 60 --aliases fast
+  ```
+  - Also `tenants deactivate --name <name>` and `tenants list`. Aliases must exist in `Tollgate:Aliases`. stdout carries only the new key (`-v q` keeps `dotnet run`'s banner off stdout, so `KEY=$(…)` works); messages go to stderr; exit codes 0 ok, 1 failed, 2 bad arguments. The CLI never migrates: start the gateway once first. Keep `aspire.cli@<version>` in step with the Aspire packages.
+  - The gateway's `launchSettings.json` sets `ASPNETCORE_ENVIRONMENT=Development`, so `dotnet run` also reads its user-secrets (e.g. `ConnectionStrings:tollgate`).
 - Format check: `dotnet format --verify-no-changes`
 - Add a migration: `dotnet tool restore` once, then `dotnet ef migrations add <Name> --project src/Tollgate.Gateway --output-dir Data/Migrations`. `Migrations_are_up_to_date_with_the_model` fails if the model changes without one.
 
