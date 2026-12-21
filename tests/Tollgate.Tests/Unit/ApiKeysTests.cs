@@ -63,6 +63,22 @@ public sealed partial class ApiKeysTests
         Assert.Contains(generated.DisplayPrefix, json, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Generated_keys_have_a_valid_format() =>
+        Assert.All(Enumerable.Range(0, 100), _ => Assert.True(ApiKeys.HasValidFormat(ApiKeys.Generate().Key)));
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("tg_")]
+    [InlineData("tg_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]
+    [InlineData("tg_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]
+    [InlineData("xx_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]
+    [InlineData("TG_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]
+    [InlineData("tg_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+")]
+    [InlineData("tg_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")]
+    [InlineData("tg_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ")]
+    public void Malformed_keys_are_rejected(string key) => Assert.False(ApiKeys.HasValidFormat(key));
+
     [GeneratedRegex("^tg_[A-Za-z0-9_-]{32}$")]
     private static partial Regex KeyFormat();
 }

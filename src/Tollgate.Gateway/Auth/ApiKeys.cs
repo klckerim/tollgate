@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
@@ -16,6 +17,9 @@ public static class ApiKeys
     /// <summary>24 random bytes encode to exactly 32 URL-safe base64 characters, without padding.</summary>
     private const int RandomByteCount = 24;
 
+    private static readonly SearchValues<char> Base64UrlCharacters =
+        SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_");
+
     public static NewApiKey Generate()
     {
         Span<byte> random = stackalloc byte[RandomByteCount];
@@ -23,6 +27,14 @@ public static class ApiKeys
         var key = Prefix + Base64Url.EncodeToString(random);
         return new NewApiKey(key, Hash(key), key[..DisplayPrefixLength]);
     }
+
+    /// <summary>
+    /// Whether <paramref name="key"/> has the shape of a Tollgate key: <c>tg_</c> + 32 URL-safe base64 characters.
+    /// </summary>
+    public static bool HasValidFormat(string key) =>
+        key.Length == Prefix.Length + 32
+        && key.StartsWith(Prefix, StringComparison.Ordinal)
+        && !key.AsSpan(Prefix.Length).ContainsAnyExcept(Base64UrlCharacters);
 
     /// <summary>
     /// SHA-256 of the whole key. A fast hash is enough: keys are 192-bit random strings, not passwords.

@@ -119,10 +119,13 @@ public static class TenantsCli
         {
             return await SchemaIsCurrentAsync(commandContext) ? await execute(commandContext) : Failure;
         }
-        catch (NpgsqlException exception) when (exception is not PostgresException)
+        catch (Exception exception) when (
+            exception is NpgsqlException and not PostgresException
+            || exception is InvalidOperationException { InnerException: NpgsqlException and not PostgresException })
         {
-            // Connection-level failure. Npgsql's message names host and port, never the password.
-            await error.WriteLineAsync($"Cannot reach the database: {exception.Message}");
+            // Connection-level failure (EF may wrap it). Npgsql's message names host and port, never the password.
+            var npgsqlException = exception as NpgsqlException ?? (NpgsqlException)exception.InnerException!;
+            await error.WriteLineAsync($"Cannot reach the database: {npgsqlException.Message}");
             return Failure;
         }
         catch (Exception exception) when (exception is PostgresException or DbUpdateException)
