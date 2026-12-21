@@ -16,6 +16,8 @@ public sealed class UpstreamResult(UpstreamResponse upstream, RouteTarget target
 {
     public async Task ExecuteAsync(HttpContext context)
     {
+        // Only a response with a body is ever returned: the decision table falls back when there is none (SPEC §5.5).
+        var body = upstream.Body ?? throw new InvalidOperationException("A provider response without a body can't be returned.");
         var response = context.Response;
         response.StatusCode = upstream.StatusCode;
         response.Headers["x-weir-provider"] = target.Provider;
@@ -33,7 +35,7 @@ public sealed class UpstreamResult(UpstreamResponse upstream, RouteTarget target
                 response.Headers.RetryAfter = upstream.RetryAfter.ToString();
             }
 
-            if (!IsJson(upstream.Body))
+            if (!IsJson(body))
             {
                 // The provider's text can't be passed as-is in an OpenAI-shaped API; it isn't logged either.
                 await OpenAiErrors.WriteAsync(
@@ -48,8 +50,8 @@ public sealed class UpstreamResult(UpstreamResponse upstream, RouteTarget target
             response.ContentType = upstream.ContentType;
         }
 
-        response.ContentLength = upstream.Body.Length;
-        await response.Body.WriteAsync(upstream.Body, context.RequestAborted);
+        response.ContentLength = body.Length;
+        await response.Body.WriteAsync(body, context.RequestAborted);
     }
 
     private static bool IsJson(byte[] body)

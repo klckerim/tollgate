@@ -119,8 +119,9 @@ public sealed class ForwardingTests(PostgresFixture postgres)
     }
 
     [Fact]
-    public async Task Provider_response_over_the_size_limit_returns_502_upstream_unavailable()
+    public async Task Success_response_over_the_size_limit_returns_502_upstream_invalid_response()
     {
+        // The status arrives first: a 2xx means the provider did the work, so no fallback (SPEC §5.1).
         var primary = new FakeProvider().RespondWith(HttpStatusCode.OK, $$"""{"padding":"{{new string('x', 4_000)}}"}""");
         var settings = TestSettings.Gateway();
         settings["Weir:MaxResponseBodyBytes"] = "1000";
@@ -128,7 +129,41 @@ public sealed class ForwardingTests(PostgresFixture postgres)
 
         using var response = await gateway.PostAsync();
 
-        await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadGateway, "api_error", "upstream_unavailable");
+        await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadGateway, "api_error", "upstream_invalid_response");
+        Assert.Empty(gateway.Secondary.Requests);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.BadRequest)] // nothing to pass through, so an attempt failure
+    public async Task Failure_response_over_the_size_limit_falls_back(HttpStatusCode status)
+    {
+        var primary = new FakeProvider().RespondWith(status, $$"""{"padding":"{{new string('x', 4_000)}}"}""");
+        var settings = TestSettings.Gateway();
+        settings["Weir:MaxResponseBodyBytes"] = "1000";
+        await using var gateway = await StartAsync(primary, settings);
+        gateway.Secondary.RespondWith(HttpStatusCode.OK, """{"ok":true}""");
+
+        using var response = await gateway.PostAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("secondary", Single(response, "x-weir-provider"));
+    }
+
+    [Fact]
+    public async Task Body_without_content_length_is_capped_while_reading()
+    {
+        var primary = new FakeProvider().RespondWith(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new UnknownLengthContent(Encoding.UTF8.GetBytes($$"""{"padding":"{{new string('x', 4_000)}}"}""")),
+        });
+        var settings = TestSettings.Gateway();
+        settings["Weir:MaxResponseBodyBytes"] = "1000";
+        await using var gateway = await StartAsync(primary, settings);
+
+        using var response = await gateway.PostAsync();
+
+        await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadGateway, "api_error", "upstream_invalid_response");
     }
 
     [Fact]
@@ -150,7 +185,9 @@ public sealed class ForwardingTests(PostgresFixture postgres)
     [InlineData(HttpStatusCode.TooManyRequests)]
     [InlineData(HttpStatusCode.RequestTimeout)]
     [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.PaymentRequired)] // our account's state is not the tenant's business
     [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.ProxyAuthenticationRequired)]
     [InlineData(HttpStatusCode.NotFound)]
     [InlineData(HttpStatusCode.Found)]
     public async Task Provider_failure_on_the_only_target_returns_502_upstream_unavailable(HttpStatusCode status)
@@ -169,7 +206,7 @@ public sealed class ForwardingTests(PostgresFixture postgres)
     [Fact]
     public async Task Connection_failure_returns_502_upstream_unavailable()
     {
-        var primary = new FakeProvider().Throw(new HttpRequestException("connection refused"));
+        var primary = new FakeProvider().WithoutReadingBody().Throw(new HttpRequestException("connection refused"));
         await using var gateway = await StartAsync(primary, model: "writer");
 
         using var response = await gateway.PostAsync("writer");
@@ -208,16 +245,19 @@ public sealed class ForwardingTests(PostgresFixture postgres)
     {
         var connectionString = await postgres.CreateMigratedDatabaseAsync(CancellationToken);
         var key = await TestTenants.CreateAsync(connectionString, "demo", [model], CancellationToken);
+        var secondary = new FakeProvider();
         var app = new WeirAppFactory(
             connectionString,
             settings ?? TestSettings.Gateway(),
-            providers: new Dictionary<string, FakeProvider> { ["primary"] = primary, ["secondary"] = new FakeProvider() });
-        return new Gateway(app, AuthenticationTests.ClientWithKey(app, key), key);
+            providers: new Dictionary<string, FakeProvider> { ["primary"] = primary, ["secondary"] = secondary });
+        return new Gateway(app, AuthenticationTests.ClientWithKey(app, key), key, secondary);
     }
 
-    private sealed class Gateway(WeirAppFactory app, HttpClient client, string key) : IAsyncDisposable
+    private sealed class Gateway(WeirAppFactory app, HttpClient client, string key, FakeProvider secondary) : IAsyncDisposable
     {
         public HttpClient Client => client;
+
+        public FakeProvider Secondary => secondary;
 
         public string Key => key;
 
@@ -231,6 +271,19 @@ public sealed class ForwardingTests(PostgresFixture postgres)
         {
             client.Dispose();
             await app.DisposeAsync();
+        }
+    }
+
+    /// <summary>A body without <c>Content-Length</c>, as with chunked transfer encoding.</summary>
+    private sealed class UnknownLengthContent(byte[] body) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context) =>
+            stream.WriteAsync(body).AsTask();
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
         }
     }
 }

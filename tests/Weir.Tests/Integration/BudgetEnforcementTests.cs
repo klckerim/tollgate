@@ -20,17 +20,18 @@ namespace Weir.Tests.Integration;
 /// </summary>
 public sealed class BudgetEnforcementTests(PostgresFixture postgres)
 {
-    private const long Limit = 100_000;
-    private const string RequestBody = """{"model":"fast","messages":[{"role":"user","content":"hi"}]}""";
+    private const long Limit = BudgetGateway.Limit;
+    private const string RequestBody = BudgetGateway.RequestBody;
+    private const string WriterBody = """{"model":"writer","messages":[{"role":"user","content":"hi"}]}""";
 
     // 1,600 tokens billed: 1,000 in, 600 out (the 100 thinking tokens only show in total_tokens, as with Gemini).
     private const string CompletionBody = """
         {"id":"chatcmpl-1","object":"chat.completion","choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1600}}
         """;
 
-    private static readonly DateTimeOffset Now = new(2026, 12, 21, 23, 0, 0, TimeSpan.Zero);
-    private static readonly DateOnly Today = new(2026, 12, 21);
-    private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(5);
+    private static readonly DateTimeOffset Now = BudgetGateway.Now;
+    private static readonly DateOnly Today = BudgetGateway.Today;
+    private static readonly TimeSpan WaitLimit = BudgetGateway.WaitLimit;
 
     private static CancellationToken CancellationToken => TestContext.Current.CancellationToken;
 
@@ -169,7 +170,8 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
             clock.Advance(TimeSpan.FromSeconds(1));
             return FakeProvider.Json(HttpStatusCode.InternalServerError, """{"error":"boom"}""");
         });
-        await using var gateway = await StartAsync(primary, clock: clock);
+        var secondary = new FakeProvider().RespondWith(HttpStatusCode.InternalServerError, """{"error":"boom"}""");
+        await using var gateway = await StartAsync(primary, secondary: secondary, clock: clock);
         await gateway.SeedUsageAsync(used: 10_000);
 
         using var response = await gateway.PostAsync();
@@ -317,15 +319,39 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
     }
 
     [Fact]
-    public async Task Client_that_leaves_during_the_upstream_call_releases_the_reservation()
+    public async Task Client_that_leaves_after_the_body_was_sent_cancels_the_call_and_settles_the_estimate()
+    {
+        // AC 15b: the provider may already have billed, so hanging up must not give the tokens back (ADR-0003).
+        var called = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var primary = new FakeProvider().Hang(called);
+        var secondary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);
+        await using var gateway = await StartAsync(primary, secondary: secondary);
+        var estimate = gateway.Estimate(RequestBody);
+
+        using var client = new CancellationTokenSource();
+        var sending = gateway.PostAsync(cancellationToken: client.Token);
+        await called.Task.WaitAsync(WaitLimit, CancellationToken);
+        await client.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending);
+
+        var row = await gateway.WaitForLogRowAsync();
+        Assert.Equal(1, primary.CancelledCalls); // the upstream call was cancelled, not left running
+        Assert.Empty(secondary.Requests); // nobody is waiting for an answer: no fallback
+        Assert.Equal(ChatCompletionHandler.ClientClosedRequest, row.StatusCode);
+        Assert.Equal(ChatCompletionHandler.ClientDisconnected, row.ErrorCode);
+        Assert.Equal("primary", row.Provider);
+        Assert.Equal(1, row.Attempts);
+        Assert.True(row.UsageEstimated);
+        Assert.Equal(estimate, row.PromptTokens + row.CompletionTokens);
+        Assert.Equal((row.PromptTokens!.Value * 1m + row.CompletionTokens!.Value * 2m) / 1_000_000m, row.CostUsd);
+        Assert.Equal((estimate, 0), await gateway.UsageAsync());
+    }
+
+    [Fact]
+    public async Task Client_that_leaves_before_the_body_was_sent_releases_the_reservation()
     {
         var called = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var primary = new FakeProvider().RespondWith(async (_, token) =>
-        {
-            called.TrySetResult();
-            await Task.Delay(Timeout.Infinite, token);
-            throw new UnreachableException();
-        });
+        var primary = new FakeProvider().WithoutReadingBody().Hang(called);
         await using var gateway = await StartAsync(primary);
 
         using var client = new CancellationTokenSource();
@@ -335,10 +361,13 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending);
 
         var row = await gateway.WaitForLogRowAsync();
+        Assert.Equal(1, primary.CancelledCalls);
         Assert.Equal(ChatCompletionHandler.ClientClosedRequest, row.StatusCode);
         Assert.Equal(ChatCompletionHandler.ClientDisconnected, row.ErrorCode);
         Assert.Equal("primary", row.Provider);
         Assert.Equal(1, row.Attempts);
+        Assert.False(row.UsageEstimated);
+        Assert.Null(row.PromptTokens);
         Assert.Equal((0, 0), await gateway.UsageAsync());
     }
 
@@ -368,7 +397,7 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         var primary = new FakeProvider().RespondWith(HttpStatusCode.InternalServerError, """{"error":"boom"}""");
         await using var gateway = await StartAsync(primary);
 
-        using var response = await gateway.PostAsync();
+        using var response = await gateway.PostAsync(WriterBody); // primary only: nothing to fall back to
 
         await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadGateway, "api_error", "upstream_unavailable");
         Assert.Equal((0, 0), await gateway.UsageAsync());
@@ -378,9 +407,9 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
     }
 
     [Fact]
-    public async Task Unexpected_error_after_the_reserve_releases_the_reservation_and_returns_500()
+    public async Task Unexpected_error_before_the_body_was_sent_releases_the_reservation_and_returns_500()
     {
-        var primary = new FakeProvider().Throw(new InvalidOperationException("a bug, not an upstream failure"));
+        var primary = new FakeProvider().WithoutReadingBody().Throw(new InvalidOperationException("a bug, not an upstream failure"));
         await using var gateway = await StartAsync(primary);
 
         using var response = await gateway.PostAsync();
@@ -391,6 +420,27 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         Assert.Equal(500, row.StatusCode);
         Assert.Equal("internal_error", row.ErrorCode);
         Assert.Equal("primary", row.Provider);
+        Assert.False(row.UsageEstimated);
+    }
+
+    [Fact]
+    public async Task Unexpected_error_after_the_body_was_sent_settles_the_estimate_and_returns_500()
+    {
+        var primary = new FakeProvider().Throw(new InvalidOperationException("a bug, not an upstream failure"));
+        var secondary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);
+        await using var gateway = await StartAsync(primary, secondary: secondary);
+        var estimate = gateway.Estimate(RequestBody);
+
+        using var response = await gateway.PostAsync();
+
+        await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.InternalServerError, "api_error", "internal_error");
+        Assert.Empty(secondary.Requests); // a bug is not a reason to call another provider
+        Assert.Equal((estimate, 0), await gateway.UsageAsync());
+        var row = Assert.Single(await gateway.LogRowsAsync());
+        Assert.Equal(500, row.StatusCode);
+        Assert.Equal("internal_error", row.ErrorCode);
+        Assert.True(row.UsageEstimated);
+        Assert.Equal(estimate, row.PromptTokens + row.CompletionTokens);
     }
 
     [Fact]
@@ -499,147 +549,14 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
 
     private static string Header(HttpResponseMessage response, string name) => Assert.Single(response.Headers.GetValues(name));
 
-    /// <summary>The shared test routes, with a price for the primary's <c>fast</c> model.</summary>
-    private static Dictionary<string, string?> Settings()
-    {
-        var settings = TestSettings.Gateway();
-        settings["Weir:Pricing:0:Provider"] = "primary";
-        settings["Weir:Pricing:0:Model"] = "primary-fast-model";
-        settings["Weir:Pricing:0:InputPer1M"] = "1";
-        settings["Weir:Pricing:0:OutputPer1M"] = "2";
-        return settings;
-    }
+    private static Dictionary<string, string?> Settings() => BudgetGateway.Settings();
 
-    private async Task<Gateway> StartAsync(
+    private Task<BudgetGateway> StartAsync(
         FakeProvider primary,
         long dailyLimit = Limit,
         Dictionary<string, string?>? settings = null,
         FakeProvider? secondary = null,
         FakeTimeProvider? clock = null,
-        int? maxPoolSize = null)
-    {
-        var connectionString = await postgres.CreateMigratedDatabaseAsync(CancellationToken);
-        // The test databases are unpooled (PostgresFixture). A burst test pools the gateway's own connections instead,
-        // so it holds at most maxPoolSize connections however many requests it fires: it must fail on budget logic,
-        // never on PostgreSQL's max_connections.
-        var appConnectionString = maxPoolSize is { } size
-            ? new NpgsqlConnectionStringBuilder(connectionString) { Pooling = true, MaxPoolSize = size }.ConnectionString
-            : connectionString;
-        var key = await TestTenants.CreateAsync(
-            connectionString, "demo", ["fast", "writer"], CancellationToken, dailyTokenLimit: dailyLimit);
-        Guid tenantId;
-        await using (var db = PostgresFixture.CreateDbContext(connectionString))
-        {
-            tenantId = await db.Tenants.Where(t => t.Name == "demo").Select(t => t.Id).SingleAsync(CancellationToken);
-        }
-
-        var app = new WeirAppFactory(
-            appConnectionString,
-            settings ?? Settings(),
-            clock ?? new FakeTimeProvider(Now),
-            new Dictionary<string, FakeProvider> { ["primary"] = primary, ["secondary"] = secondary ?? new FakeProvider() });
-        return new Gateway(
-            app, AuthenticationTests.ClientWithKey(app, key), connectionString, tenantId,
-            pooledConnectionString: maxPoolSize is null ? null : appConnectionString);
-    }
-
-    private sealed class Gateway(
-        WeirAppFactory app, HttpClient client, string connectionString, Guid tenantId, string? pooledConnectionString = null)
-        : IAsyncDisposable
-    {
-        public Guid TenantId => tenantId;
-
-        public IServiceProvider Services => app.Services;
-
-        public Task<HttpResponseMessage> PostAsync(string body = RequestBody, CancellationToken? cancellationToken = null) =>
-            client.PostAsync(
-                "/v1/chat/completions",
-                new StringContent(body, Encoding.UTF8, "application/json"),
-                cancellationToken ?? CancellationToken);
-
-        /// <summary>The app's own estimate for <paramref name="body"/>.</summary>
-        public long Estimate(string body) =>
-            app.Services.GetRequiredService<TokenEstimator>().Estimate(JsonNode.Parse(body)!.AsObject()).Total;
-
-        public async Task SeedUsageAsync(long used, DateOnly? day = null)
-        {
-            await using var db = PostgresFixture.CreateDbContext(connectionString);
-            db.DailyUsage.Add(new DailyUsage { TenantId = tenantId, Day = day ?? Today, UsedTokens = used, ReservedTokens = 0 });
-            await db.SaveChangesAsync(CancellationToken);
-        }
-
-        public async Task<(long Used, long Reserved)> UsageAsync(DateOnly? day = null) =>
-            await FindUsageAsync(day) ?? throw new InvalidOperationException($"No usage row for {day ?? Today}.");
-
-        public async Task<(long Used, long Reserved)?> FindUsageAsync(DateOnly? day = null)
-        {
-            var on = day ?? Today;
-            await using var db = PostgresFixture.CreateDbContext(connectionString);
-            var row = await db.DailyUsage.AsNoTracking()
-                .SingleOrDefaultAsync(u => u.TenantId == tenantId && u.Day == on, CancellationToken);
-            return row is null ? null : (row.UsedTokens, row.ReservedTokens);
-        }
-
-        public async Task<List<RequestLog>> LogRowsAsync()
-        {
-            await using var db = PostgresFixture.CreateDbContext(connectionString);
-            return await db.RequestLog.AsNoTracking().ToListAsync(CancellationToken);
-        }
-
-        /// <summary>For requests whose client left: the server finishes on its own after the client gave up.</summary>
-        public async Task<RequestLog> WaitForLogRowAsync()
-        {
-            var deadline = Stopwatch.StartNew();
-            while (true)
-            {
-                var rows = await LogRowsAsync();
-                if (rows.Count > 0 || deadline.Elapsed > WaitLimit)
-                {
-                    return Assert.Single(rows);
-                }
-
-                await Task.Delay(50, CancellationToken);
-            }
-        }
-
-        public async Task WaitUntilAStatementWaitsForALockAsync()
-        {
-            await using var connection = await OpenConnectionAsync();
-            await using var waiting = new NpgsqlCommand(
-                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
-                connection);
-            var deadline = Stopwatch.StartNew();
-            while ((long)(await waiting.ExecuteScalarAsync(CancellationToken))! == 0)
-            {
-                Assert.True(deadline.Elapsed < WaitLimit, "No statement started waiting for the lock.");
-                await Task.Delay(20, CancellationToken);
-            }
-        }
-
-        public async Task ExecuteAsync(string sql)
-        {
-            await using var connection = await OpenConnectionAsync();
-            await using var command = new NpgsqlCommand(sql, connection);
-            await command.ExecuteNonQueryAsync(CancellationToken);
-        }
-
-        public async Task<NpgsqlConnection> OpenConnectionAsync()
-        {
-            var connection = new NpgsqlConnection(connectionString);
-            await connection.OpenAsync(CancellationToken);
-            return connection;
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            client.Dispose();
-            await app.DisposeAsync();
-            if (pooledConnectionString is not null)
-            {
-                // Idle pooled connections would otherwise stay open after the test.
-                await using var connection = new NpgsqlConnection(pooledConnectionString);
-                NpgsqlConnection.ClearPool(connection);
-            }
-        }
-    }
+        int? maxPoolSize = null) =>
+        BudgetGateway.StartAsync(postgres, primary, dailyLimit, settings, secondary, clock, maxPoolSize);
 }

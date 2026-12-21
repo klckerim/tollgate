@@ -124,6 +124,74 @@ public sealed class GatewayOptionsTests
         AssertFails(options, "EstimatorExactCountMaxChars");
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(3601)]
+    [InlineData(double.NaN)]
+    public void Timeouts_must_be_positive_and_at_most_an_hour(double seconds)
+    {
+        var attempt = ValidOptions();
+        attempt.Timeouts.AttemptSeconds = seconds;
+        var overall = ValidOptions();
+        overall.Timeouts.OverallSeconds = seconds;
+
+        AssertFails(attempt, "Weir:Timeouts:AttemptSeconds");
+        AssertFails(overall, "Weir:Timeouts:OverallSeconds");
+    }
+
+    [Theory]
+    [InlineData("FailureRatio", 0)]
+    [InlineData("FailureRatio", 1.01)]
+    [InlineData("SamplingSeconds", 0.4)]
+    [InlineData("SamplingSeconds", 86_401)]
+    [InlineData("MinimumThroughput", 1)]
+    [InlineData("BreakSeconds", 0.4)]
+    [InlineData("BreakSeconds", double.NaN)]
+    public void Circuit_breaker_settings_must_be_within_pollys_limits(string setting, double value)
+    {
+        var options = ValidOptions();
+        var breaker = options.CircuitBreaker;
+        switch (setting)
+        {
+            case "FailureRatio": breaker.FailureRatio = value; break;
+            case "SamplingSeconds": breaker.SamplingSeconds = value; break;
+            case "MinimumThroughput": breaker.MinimumThroughput = (int)value; break;
+            default: breaker.BreakSeconds = value; break;
+        }
+
+        AssertFails(options, $"Weir:CircuitBreaker:{setting}");
+    }
+
+    [Fact]
+    public void Circuit_breaker_defaults_to_the_spec_values()
+    {
+        var breaker = new GatewayOptions().CircuitBreaker;
+
+        Assert.Equal((0.5, 30.0, 5, 30.0), (breaker.FailureRatio, breaker.SamplingSeconds, breaker.MinimumThroughput, breaker.BreakSeconds));
+    }
+
+    [Theory]
+    [InlineData(30, 30)]
+    [InlineData(30, 20)]
+    public void Overall_deadline_must_be_longer_than_one_attempt(double attempt, double overall)
+    {
+        var options = ValidOptions();
+        options.Timeouts.AttemptSeconds = attempt;
+        options.Timeouts.OverallSeconds = overall;
+
+        AssertFails(options, "Weir:Timeouts:OverallSeconds must be greater than Weir:Timeouts:AttemptSeconds");
+    }
+
+    [Fact]
+    public void Timeouts_default_to_the_spec_values()
+    {
+        var timeouts = new GatewayOptions().Timeouts;
+
+        Assert.Equal(TimeSpan.FromSeconds(30), timeouts.Attempt);
+        Assert.Equal(TimeSpan.FromSeconds(60), timeouts.Overall);
+    }
+
     [Fact]
     public void Price_must_name_a_configured_provider()
     {

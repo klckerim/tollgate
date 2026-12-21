@@ -206,6 +206,54 @@ public sealed class BudgetStoreTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Settle_without_log_moves_the_reservation_to_used_on_its_own_day_and_writes_no_row()
+    {
+        var (store, tenant, db) = await SetUpAsync();
+        var reservation = await store.TryReserveAsync(tenant, 300, CancellationToken);
+
+        _clock.Advance(TimeSpan.FromSeconds(2)); // the next day: still the reservation's day
+        await store.SettleWithoutLogAsync(reservation!, 300);
+
+        Assert.Equal((300, 0), await UsageAsync(db, tenant, Today));
+        Assert.Null(await FindUsageAsync(db, tenant, Today.AddDays(1)));
+        Assert.Empty(await db.RequestLog.AsNoTracking().ToListAsync(CancellationToken));
+    }
+
+    [Fact]
+    public async Task Settle_without_log_saturates_used_tokens()
+    {
+        var (store, tenant, db) = await SetUpAsync();
+        var reservation = await store.TryReserveAsync(tenant, 300, CancellationToken);
+
+        await store.SettleWithoutLogAsync(reservation!, long.MaxValue);
+
+        Assert.Equal((long.MaxValue, 0), await UsageAsync(db, tenant, Today));
+    }
+
+    [Fact]
+    public async Task Settle_without_log_with_no_budget_row_throws_and_writes_nothing()
+    {
+        var (store, tenant, db) = await SetUpAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => store.SettleWithoutLogAsync(new Reservation(tenant, Today, 300), 300));
+
+        Assert.Null(await FindUsageAsync(db, tenant, Today));
+    }
+
+    [Fact]
+    public async Task Settle_without_log_of_more_than_is_reserved_fails_and_changes_nothing()
+    {
+        var (store, tenant, db) = await SetUpAsync();
+        await store.TryReserveAsync(tenant, 300, CancellationToken);
+
+        await Assert.ThrowsAsync<PostgresException>(
+            () => store.SettleWithoutLogAsync(new Reservation(tenant, Today, 301), 300));
+
+        Assert.Equal((0, 300), await UsageAsync(db, tenant, Today));
+    }
+
+    [Fact]
     public async Task Settling_more_than_is_reserved_fails_and_writes_nothing()
     {
         var (store, tenant, db) = await SetUpAsync();

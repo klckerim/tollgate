@@ -17,27 +17,34 @@ public sealed class AttemptDecisionTests
     [InlineData(200, ResponseBody.JsonObject, Return, Usage, false, false)]
     [InlineData(201, ResponseBody.JsonObject, Return, Usage, false, false)]
     [InlineData(200, ResponseBody.Other, Invalid, Estimate, false, false)]
-    [InlineData(200, ResponseBody.Unreadable, Invalid, Estimate, false, false)]
+    [InlineData(200, ResponseBody.TooLarge, Invalid, Estimate, false, false)]
+    // ...and a body that stalled or broke off after the 2xx status is also a breaker failure.
+    [InlineData(200, ResponseBody.ReadFailed, Invalid, Estimate, true, false)]
     [InlineData(299, ResponseBody.Other, Invalid, Estimate, false, false)]
     // 429, 408, 5xx: next target, released, a breaker failure.
     [InlineData(429, ResponseBody.JsonObject, Fallback, Release, true, false)]
     [InlineData(408, ResponseBody.Other, Fallback, Release, true, false)]
     [InlineData(500, ResponseBody.JsonObject, Fallback, Release, true, false)]
-    [InlineData(503, ResponseBody.Unreadable, Fallback, Release, true, false)]
+    [InlineData(503, ResponseBody.TooLarge, Fallback, Release, true, false)]
+    [InlineData(500, ResponseBody.ReadFailed, Fallback, Release, true, false)]
     [InlineData(599, ResponseBody.Other, Fallback, Release, true, false)]
-    // 401, 403: our key; counted by the breaker. 404 and 3xx: our model id or BaseUrl; not counted.
+    // 401, 402, 403, 407: our key, account or proxy; counted by the breaker, never passed through.
+    // 404 and 3xx: our model id or BaseUrl; not counted.
     [InlineData(401, ResponseBody.JsonObject, Fallback, Release, true, true)]
+    [InlineData(402, ResponseBody.JsonObject, Fallback, Release, true, true)]
     [InlineData(403, ResponseBody.Other, Fallback, Release, true, true)]
+    [InlineData(407, ResponseBody.Other, Fallback, Release, true, true)]
     [InlineData(404, ResponseBody.JsonObject, Fallback, Release, false, true)]
     [InlineData(301, ResponseBody.Other, Fallback, Release, false, true)]
-    [InlineData(302, ResponseBody.Unreadable, Fallback, Release, false, true)]
+    [InlineData(302, ResponseBody.TooLarge, Fallback, Release, false, true)]
     [InlineData(307, ResponseBody.JsonObject, Fallback, Release, false, true)]
     // Any other 4xx blames the request: passed through, released, no fallback, not a breaker failure.
     [InlineData(400, ResponseBody.JsonObject, Return, Release, false, false)]
     [InlineData(413, ResponseBody.Other, Return, Release, false, false)]
     [InlineData(422, ResponseBody.JsonObject, Return, Release, false, false)]
     // ...unless there is nothing to pass on (SPEC §5.1: an oversized non-2xx is an attempt failure).
-    [InlineData(400, ResponseBody.Unreadable, Fallback, Release, false, false)]
+    [InlineData(400, ResponseBody.TooLarge, Fallback, Release, false, false)]
+    [InlineData(422, ResponseBody.ReadFailed, Fallback, Release, false, false)]
     // Statuses HTTP doesn't define count as the provider failing.
     [InlineData(100, ResponseBody.Other, Fallback, Release, true, false)]
     [InlineData(600, ResponseBody.Other, Fallback, Release, true, false)]

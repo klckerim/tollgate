@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Headers;
 using Microsoft.Extensions.Options;
+using Polly;
+using Polly.CircuitBreaker;
 using Weir.Gateway.Routing;
 
 namespace Weir.Gateway.Providers;
@@ -9,6 +11,9 @@ public static class ProviderClients
 {
     /// <summary>The named <see cref="HttpClient"/> of a provider.</summary>
     public static string ClientName(string provider) => $"provider-{provider.ToLowerInvariant()}";
+
+    /// <summary>The key of a provider's resilience pipeline (its circuit breaker).</summary>
+    public static string PipelineKey(string provider) => $"provider-{provider.ToLowerInvariant()}";
 
     /// <summary>
     /// One named client per configured provider (SPEC §5.5): no <c>HttpClient.Timeout</c> (per-attempt timeouts and
@@ -42,6 +47,24 @@ public static class ProviderClients
                     // One handler serves every tenant: a provider's Set-Cookie must not be replayed for others.
                     UseCookies = false,
                 });
+
+            // The breaker wraps the whole attempt, timeout included, and counts what SPEC §5.5's table marks
+            // (ProviderForwarder.IsBreakerFailure). Never a retry: falling back to the next target is the only one.
+            builder.Services.AddResiliencePipeline<string, AttemptResult>(PipelineKey(name), (pipeline, context) =>
+            {
+                var breaker = context.ServiceProvider.GetRequiredService<IOptions<GatewayOptions>>().Value.CircuitBreaker;
+                pipeline.TimeProvider = context.ServiceProvider.GetRequiredService<TimeProvider>();
+                pipeline.AddCircuitBreaker(new CircuitBreakerStrategyOptions<AttemptResult>
+                {
+                    FailureRatio = breaker.FailureRatio,
+                    SamplingDuration = TimeSpan.FromSeconds(breaker.SamplingSeconds),
+                    MinimumThroughput = breaker.MinimumThroughput,
+                    BreakDuration = TimeSpan.FromSeconds(breaker.BreakSeconds),
+                    // A bug in Weir (an exception) is not the provider's failure.
+                    ShouldHandle = args => ValueTask.FromResult(
+                        args.Outcome.Result is { } result && ProviderForwarder.IsBreakerFailure(result)),
+                });
+            });
         }
 
         builder.Services.AddSingleton<ProviderForwarder>();

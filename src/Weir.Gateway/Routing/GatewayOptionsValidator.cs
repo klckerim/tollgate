@@ -8,6 +8,14 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
     /// <summary>Kestrel's default <c>MaxRequestBodySize</c>; above it Kestrel rejects the body before Weir sees it.</summary>
     private const long KestrelMaxRequestBodyBytes = 30_000_000;
 
+    /// <summary>An hour: anything longer is a misconfiguration, not a timeout.</summary>
+    private const double MaxTimeoutSeconds = 3600;
+
+    private const double MinBreakerSeconds = 0.5;
+
+    /// <summary>A day, Polly's upper bound for the sampling and break durations.</summary>
+    private const double MaxBreakerSeconds = 86_400;
+
     public ValidateOptionsResult Validate(string? name, GatewayOptions options)
     {
         var errors = new List<string>();
@@ -88,6 +96,44 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
         if (options.EstimatorExactCountMaxChars <= 0)
         {
             errors.Add("Weir:EstimatorExactCountMaxChars must be positive.");
+        }
+
+        if (options.Timeouts.AttemptSeconds is not (> 0 and <= MaxTimeoutSeconds))
+        {
+            errors.Add($"Weir:Timeouts:AttemptSeconds must be greater than 0 and at most {MaxTimeoutSeconds}.");
+        }
+
+        if (options.Timeouts.OverallSeconds is not (> 0 and <= MaxTimeoutSeconds))
+        {
+            errors.Add($"Weir:Timeouts:OverallSeconds must be greater than 0 and at most {MaxTimeoutSeconds}.");
+        }
+        else if (options.Timeouts.OverallSeconds <= options.Timeouts.AttemptSeconds)
+        {
+            // Otherwise the deadline always cuts a hanging attempt first. That isn't the provider's failure, so the
+            // breaker would never open for a provider that hangs.
+            errors.Add("Weir:Timeouts:OverallSeconds must be greater than Weir:Timeouts:AttemptSeconds.");
+        }
+
+        // Polly's own limits: it refuses smaller windows and throughputs.
+        var breaker = options.CircuitBreaker;
+        if (breaker.FailureRatio is not (> 0 and <= 1))
+        {
+            errors.Add("Weir:CircuitBreaker:FailureRatio must be greater than 0 and at most 1.");
+        }
+
+        if (breaker.SamplingSeconds is not (>= MinBreakerSeconds and <= MaxBreakerSeconds))
+        {
+            errors.Add($"Weir:CircuitBreaker:SamplingSeconds must be between {MinBreakerSeconds} and {MaxBreakerSeconds}.");
+        }
+
+        if (breaker.MinimumThroughput < 2)
+        {
+            errors.Add("Weir:CircuitBreaker:MinimumThroughput must be at least 2.");
+        }
+
+        if (breaker.BreakSeconds is not (>= MinBreakerSeconds and <= MaxBreakerSeconds))
+        {
+            errors.Add($"Weir:CircuitBreaker:BreakSeconds must be between {MinBreakerSeconds} and {MaxBreakerSeconds}.");
         }
 
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);

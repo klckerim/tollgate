@@ -59,6 +59,14 @@ public sealed class BudgetStore(WeirDbContext db, TimeProvider timeProvider, IOp
         SELECT remaining FROM changed
         """;
 
+    // An attempt billed at the estimate before a fallback: the request's one log row comes later (ADR-0003).
+    private const string SettleWithoutLogSql = """
+        UPDATE daily_usage
+        SET    reserved_tokens = reserved_tokens - $3,
+               used_tokens     = used_tokens + LEAST($4, 9223372036854775807 - used_tokens)
+        WHERE  tenant_id = $1 AND day = $2
+        """;
+
     private const string ReleaseSql = $"""
         WITH changed AS (
             UPDATE daily_usage
@@ -128,6 +136,29 @@ public sealed class BudgetStore(WeirDbContext db, TimeProvider timeProvider, IOp
             command, async (run, token) => await run.ExecuteScalarAsync(token), CancellationToken.None);
 
         return remaining is long left ? left : throw MissingRow(reservation, "settle");
+    }
+
+    /// <summary>
+    /// Moves the reservation to <paramref name="actualTokens"/> used without a usage-log row: for an attempt billed at
+    /// the estimate before a fallback, whose request writes its one row later (ADR-0003). Not cancellable by the
+    /// request, like <see cref="SettleAsync"/>.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">No budget row for the reservation; nothing was written.</exception>
+    public async Task SettleWithoutLogAsync(Reservation reservation, long actualTokens)
+    {
+        ArgumentNullException.ThrowIfNull(reservation);
+        ArgumentOutOfRangeException.ThrowIfNegative(actualTokens);
+        var command = Command(
+            SettleWithoutLogSql,
+            Uuid(reservation.TenantId), Date(reservation.Day), BigInt(reservation.Estimate), BigInt(actualTokens));
+
+        var rows = await ExecuteAsync(
+            command, async (run, token) => await run.ExecuteNonQueryAsync(token), CancellationToken.None);
+
+        if (rows != 1)
+        {
+            throw MissingRow(reservation, "settle");
+        }
     }
 
     /// <summary>Returns the reservation unused and writes <paramref name="log"/>, atomically.</summary>

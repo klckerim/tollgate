@@ -37,8 +37,14 @@ public enum ResponseBody
     /// <summary>Read in full, but not a JSON object.</summary>
     Other,
 
-    /// <summary>Larger than <c>MaxResponseBodyBytes</c>, or the read failed: there is nothing to pass on.</summary>
-    Unreadable,
+    /// <summary>Larger than <c>MaxResponseBodyBytes</c>: there is nothing to pass on.</summary>
+    TooLarge,
+
+    /// <summary>
+    /// The read failed after the status arrived (reset, attempt timeout): nothing to pass on, and the provider
+    /// stalled or broke off mid-response.
+    /// </summary>
+    ReadFailed,
 }
 
 /// <summary>
@@ -56,14 +62,19 @@ public readonly record struct AttemptDecision(
     {
         >= 200 and < 300 when body == ResponseBody.JsonObject =>
             new(AttemptAction.Return, AttemptBudget.SettleUsage, BreakerFailure: false, ProviderConfigError: false),
-        // Not an answer, but the provider did the work: another attempt could bill twice.
+        // Not an answer, but the provider did the work: another attempt could bill twice. A body that stalled or
+        // broke off is the provider failing, so the breaker counts it; counting can't bill twice, it never retries.
+        >= 200 and < 300 when body == ResponseBody.ReadFailed =>
+            new(AttemptAction.ReturnInvalidResponse, AttemptBudget.SettleEstimate, BreakerFailure: true, ProviderConfigError: false),
         >= 200 and < 300 =>
             new(AttemptAction.ReturnInvalidResponse, AttemptBudget.SettleEstimate, BreakerFailure: false, ProviderConfigError: false),
         // Redirects aren't followed; most likely a wrong BaseUrl.
         >= 300 and < 400 =>
             new(AttemptAction.Fallback, AttemptBudget.Release, BreakerFailure: false, ProviderConfigError: true),
-        // Provider-wide: a wrong, expired or unauthorized key. Counted, so a broken key opens the breaker.
-        401 or 403 =>
+        // Provider-wide: a wrong, expired or unauthorized key (401, 403), our account out of credits (402), or a proxy
+        // in front of the provider wanting credentials (407). Counted, so a broken account opens the breaker; never
+        // passed through, it would show the provider's account state to a tenant.
+        401 or 402 or 403 or 407 =>
             new(AttemptAction.Fallback, AttemptBudget.Release, BreakerFailure: true, ProviderConfigError: true),
         // Usually one alias's model id; counting it would let one bad id blackhole the provider's healthy models.
         404 =>
@@ -71,7 +82,7 @@ public readonly record struct AttemptDecision(
         408 or 429 =>
             new(AttemptAction.Fallback, AttemptBudget.Release, BreakerFailure: true, ProviderConfigError: false),
         // The request's fault, but a body we can't pass on leaves nothing to return (SPEC §5.1).
-        >= 400 and < 500 when body == ResponseBody.Unreadable =>
+        >= 400 and < 500 when body is ResponseBody.TooLarge or ResponseBody.ReadFailed =>
             new(AttemptAction.Fallback, AttemptBudget.Release, BreakerFailure: false, ProviderConfigError: false),
         >= 400 and < 500 =>
             new(AttemptAction.Return, AttemptBudget.Release, BreakerFailure: false, ProviderConfigError: false),
