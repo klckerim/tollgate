@@ -13,7 +13,7 @@
 - Verification: `scripts/verify.sh full` → format clean, build 0 warnings, 2/2 tests green — locally and in CI (run 50706728500 on `265157e`, success). AC 17 met for pushes; the PR trigger is exercised once a PR is opened.
 
 ## Decisions and gotchas from step 1
-- **`dotnet test` runs on Microsoft.Testing.Platform** (`global.json` → `"test": {"runner": "Microsoft.Testing.Platform"}`). xunit.v3 4.x is MTP-based and the .NET 10 SDK refuses to run MTP projects through VSTest. Consequence: use `dotnet test --solution Tollgate.slnx` / `--project …`, not a positional path; filters use MTP syntax. `xunit.runner.visualstudio` and `Microsoft.NET.Test.Sdk` stay referenced for IDE test explorers.
+- **`dotnet test` runs on Microsoft.Testing.Platform** (`global.json` → `"test": {"runner": "Microsoft.Testing.Platform"}`). xunit.v3 4.x is MTP-based and the .NET 10 SDK refuses to run MTP projects through VSTest. Consequence: use `dotnet test --solution Tollgate.slnx` / `--project …`, not a positional path; filters use MTP syntax. The VSTest packages (`xunit.runner.visualstudio`, `Microsoft.NET.Test.Sdk`) were removed on 2026-12-21: C# Dev Kit 11.12 has its own MTP client and picks it for projects with `IsTestingPlatformApplication=true` (xunit.v3 sets it).
 - .NET 10 makes the top-level `Program` public automatically; no `public partial class Program` needed for `WebApplicationFactory<Program>`.
 - xUnit v3 analyzers require passing `TestContext.Current.CancellationToken` (warnings are errors).
 - The generated `.editorconfig` was changed to `insert_final_newline = true` and no blank line between using groups.
@@ -39,6 +39,5 @@
 10. Delivery — 10.1 Dockerfile · 10.2 deploy workflow (OIDC), budget alert, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
-- `Microsoft.NET.Test.Sdk` + `xunit.runner.visualstudio`: `dotnet test` (MTP) passes without them (checked). Whether C# Dev Kit Test Explorer needs them is unverified: on 2026-12-21 Dev Kit 11.12.10 refused to activate because the C# extension (2.160.4) is incompatible. After updating the C# extension, check Test Explorer without the two packages; remove them if it works.
 - Inject a completion limit when the client sends none? v0: no (SPEC §13); revisit with `estimated_tokens` data.
 - Model ids and prices for Groq and Gemini — set together in step 4.4.
