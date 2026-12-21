@@ -48,6 +48,10 @@ public sealed partial class ChatCompletionHandler(
         StatusCodes.Status502BadGateway, "api_error", "upstream_invalid_response",
         "The upstream provider returned an invalid response.");
 
+    private static readonly ApiError UpstreamCircuitOpen = new(
+        StatusCodes.Status503ServiceUnavailable, "api_error", "upstream_circuit_open",
+        "Every provider for this model is temporarily unavailable. Try again later.");
+
     private static readonly ApiError BudgetExceeded = new(
         StatusCodes.Status429TooManyRequests, "rate_limit_error", "budget_exceeded",
         "This request would exceed the daily token budget. The budget resets at 00:00 UTC.");
@@ -204,9 +208,20 @@ public sealed partial class ChatCompletionHandler(
                 }
 
                 attempt = forwarder.Prepare(target, request.Body);
+                var previousTarget = call.Target;
                 call.Target = target;
                 call.Attempts++;
                 var result = await forwarder.SendAsync(attempt, stop.Token);
+
+                if (result.Outcome == AttemptOutcome.Skipped)
+                {
+                    // Circuit open: no call was made, so it isn't an attempt; the reservation carries over (SPEC §5.5).
+                    call.Target = previousTarget;
+                    call.Attempts--;
+                    attempt = null;
+                    LogCircuitOpen(logger, target.Provider);
+                    continue;
+                }
 
                 if (result.Outcome == AttemptOutcome.Cancelled)
                 {
@@ -275,7 +290,29 @@ public sealed partial class ChatCompletionHandler(
                 }
             }
 
-            throw new InvalidOperationException("An alias has no targets."); // the options validator refuses that
+            // Only reached when the last targets were skipped because their circuits are open (or, impossibly, an
+            // alias without targets: the options validator refuses that).
+            finished = true;
+            if (call.Attempts == 0)
+            {
+                // Nothing was called: the original reservation is still held.
+                context.Response.Headers.RetryAfter = BreakSeconds();
+                await ReleaseAsync(held!, Log(call, UpstreamCircuitOpen.StatusCode, UpstreamCircuitOpen.Code));
+                return UpstreamCircuitOpen.ToResult();
+            }
+
+            // A mix of failed and skipped targets.
+            var failed = Log(call, UpstreamUnavailable.StatusCode, UpstreamUnavailable.Code);
+            if (held is null)
+            {
+                await logWriter.WriteAsync(failed);
+            }
+            else
+            {
+                await ReleaseAsync(held, failed);
+            }
+
+            return UpstreamUnavailable.ToResult();
         }
         catch (Exception) when (!finished)
         {
@@ -507,6 +544,13 @@ public sealed partial class ChatCompletionHandler(
         };
     }
 
+    /// <summary>
+    /// <c>Retry-After</c> for <c>upstream_circuit_open</c>: the break duration, an upper bound on when a circuit lets a
+    /// probe through (SPEC §5.1).
+    /// </summary>
+    private string BreakSeconds() =>
+        Math.Max(1, (long)Math.Ceiling(options.Value.CircuitBreaker.BreakSeconds)).ToString(CultureInfo.InvariantCulture);
+
     /// <summary>Whole seconds until the next UTC midnight, when the daily budget resets; at least 1.</summary>
     private string SecondsUntilUtcMidnight()
     {
@@ -570,6 +614,9 @@ public sealed partial class ChatCompletionHandler(
         Level = LogLevel.Warning, EventName = "provider_config_error",
         Message = "provider_config_error: {Provider} answered {StatusCode} for model {Model}; check its key, model id and BaseUrl")]
     private static partial void LogProviderConfigError(ILogger logger, string provider, string model, int statusCode);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Skipped {Provider}: its circuit is open")]
+    private static partial void LogCircuitOpen(ILogger logger, string provider);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Upstream {Provider} answered {StatusCode}")]
     private static partial void LogUpstreamStatus(ILogger logger, string provider, int statusCode);

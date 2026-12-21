@@ -11,6 +11,11 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
     /// <summary>An hour: anything longer is a misconfiguration, not a timeout.</summary>
     private const double MaxTimeoutSeconds = 3600;
 
+    private const double MinBreakerSeconds = 0.5;
+
+    /// <summary>A day, Polly's upper bound for the sampling and break durations.</summary>
+    private const double MaxBreakerSeconds = 86_400;
+
     public ValidateOptionsResult Validate(string? name, GatewayOptions options)
     {
         var errors = new List<string>();
@@ -101,6 +106,28 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
         if (options.Timeouts.OverallSeconds is not (> 0 and <= MaxTimeoutSeconds))
         {
             errors.Add($"Weir:Timeouts:OverallSeconds must be greater than 0 and at most {MaxTimeoutSeconds}.");
+        }
+
+        // Polly's own limits: it refuses smaller windows and throughputs.
+        var breaker = options.CircuitBreaker;
+        if (breaker.FailureRatio is not (> 0 and <= 1))
+        {
+            errors.Add("Weir:CircuitBreaker:FailureRatio must be greater than 0 and at most 1.");
+        }
+
+        if (breaker.SamplingSeconds is not (>= MinBreakerSeconds and <= MaxBreakerSeconds))
+        {
+            errors.Add($"Weir:CircuitBreaker:SamplingSeconds must be between {MinBreakerSeconds} and {MaxBreakerSeconds}.");
+        }
+
+        if (breaker.MinimumThroughput < 2)
+        {
+            errors.Add("Weir:CircuitBreaker:MinimumThroughput must be at least 2.");
+        }
+
+        if (breaker.BreakSeconds is not (>= MinBreakerSeconds and <= MaxBreakerSeconds))
+        {
+            errors.Add($"Weir:CircuitBreaker:BreakSeconds must be between {MinBreakerSeconds} and {MaxBreakerSeconds}.");
         }
 
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);

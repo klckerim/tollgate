@@ -3,6 +3,8 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Options;
+using Polly.CircuitBreaker;
+using Polly.Registry;
 using Weir.Gateway.Routing;
 
 namespace Weir.Gateway.Providers;
@@ -22,8 +24,11 @@ public enum AttemptOutcome
     /// <summary>No status: the connection failed or was reset, or the response was unreadable.</summary>
     NoResponse,
 
-    /// <summary>The caller's token fired (the client left); whatever the transport made of it.</summary>
+    /// <summary>The caller's token fired (the client left or the deadline expired); whatever the transport made of it.</summary>
     Cancelled,
+
+    /// <summary>The provider's circuit is open: no call was made.</summary>
+    Skipped,
 }
 
 /// <param name="RequestSent">The request body was handed to the transport in full (ADR-0003).</param>
@@ -54,7 +59,10 @@ public sealed class UpstreamAttempt
 
 /// <summary>Sends chat-completion attempts (ADR-0001).</summary>
 public sealed class ProviderForwarder(
-    IHttpClientFactory clientFactory, IOptions<GatewayOptions> options, TimeProvider timeProvider)
+    IHttpClientFactory clientFactory,
+    IOptions<GatewayOptions> options,
+    TimeProvider timeProvider,
+    ResiliencePipelineProvider<string> pipelines)
 {
     /// <summary>Rewrites <c>model</c> to the target's model id and serializes the body for one attempt.</summary>
     public UpstreamAttempt Prepare(RouteTarget target, JsonObject body)
@@ -73,10 +81,47 @@ public sealed class ProviderForwarder(
     /// without one. Transport failures, timeouts and cancellation come back as a result, never as an exception: an
     /// exception means a bug in Weir.
     /// </summary>
+    /// <remarks>
+    /// Runs inside the provider's circuit breaker: while it is open the call is skipped (<see cref="AttemptOutcome.Skipped"/>).
+    /// </remarks>
     /// <param name="cancellationToken">The caller's: the client left or the overall deadline expired.</param>
     public async Task<AttemptResult> SendAsync(UpstreamAttempt attempt, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(attempt);
+        var pipeline = pipelines.GetPipeline<AttemptResult>(ProviderClients.PipelineKey(attempt.Target.Provider));
+        try
+        {
+            return await pipeline.ExecuteAsync(
+                async (state, token) => await state.Forwarder.SendOnceAsync(state.Attempt, token),
+                (Forwarder: this, Attempt: attempt),
+                cancellationToken);
+        }
+        catch (BrokenCircuitException)
+        {
+            // Includes a manually isolated circuit.
+            return new AttemptResult(AttemptOutcome.Skipped, RequestSent: false);
+        }
+    }
+
+    /// <summary>
+    /// A failure for the provider's circuit breaker, by SPEC §5.5's table: no response, or a status the table marks.
+    /// The client leaving or the deadline expiring is not the provider's failure.
+    /// </summary>
+    public static bool IsBreakerFailure(AttemptResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        return result.Outcome switch
+        {
+            AttemptOutcome.NoResponse => AttemptDecision.ForNoResponse(result.RequestSent).BreakerFailure,
+            AttemptOutcome.Responded => AttemptDecision.ForResponse(
+                result.Response!.StatusCode,
+                result.Response.Body is null ? ResponseBody.Unreadable : ResponseBody.Other).BreakerFailure,
+            _ => false,
+        };
+    }
+
+    private async Task<AttemptResult> SendOnceAsync(UpstreamAttempt attempt, CancellationToken cancellationToken)
+    {
         var target = attempt.Target;
         using var request = new HttpRequestMessage(HttpMethod.Post, "chat/completions") { Content = attempt.Content };
         var apiKey = options.Value.Providers[target.Provider].ApiKey;

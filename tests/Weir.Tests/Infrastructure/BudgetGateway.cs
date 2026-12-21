@@ -46,7 +46,8 @@ public sealed class BudgetGateway(
         Dictionary<string, string?>? settings = null,
         FakeProvider? secondary = null,
         FakeTimeProvider? clock = null,
-        int? maxPoolSize = null)
+        int? maxPoolSize = null,
+        string[]? aliases = null)
     {
         var connectionString = await postgres.CreateMigratedDatabaseAsync(CancellationToken);
         // The test databases are unpooled (PostgresFixture). A burst test pools the gateway's own connections instead,
@@ -56,7 +57,7 @@ public sealed class BudgetGateway(
             ? new NpgsqlConnectionStringBuilder(connectionString) { Pooling = true, MaxPoolSize = size }.ConnectionString
             : connectionString;
         var key = await TestTenants.CreateAsync(
-            connectionString, "demo", ["fast", "writer"], CancellationToken, dailyTokenLimit: dailyLimit);
+            connectionString, "demo", aliases ?? ["fast", "writer"], CancellationToken, dailyTokenLimit: dailyLimit);
         Guid tenantId;
         await using (var db = PostgresFixture.CreateDbContext(connectionString))
         {

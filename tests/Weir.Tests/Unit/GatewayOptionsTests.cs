@@ -140,6 +140,37 @@ public sealed class GatewayOptionsTests
         AssertFails(overall, "Weir:Timeouts:OverallSeconds");
     }
 
+    [Theory]
+    [InlineData("FailureRatio", 0)]
+    [InlineData("FailureRatio", 1.01)]
+    [InlineData("SamplingSeconds", 0.4)]
+    [InlineData("SamplingSeconds", 86_401)]
+    [InlineData("MinimumThroughput", 1)]
+    [InlineData("BreakSeconds", 0.4)]
+    [InlineData("BreakSeconds", double.NaN)]
+    public void Circuit_breaker_settings_must_be_within_pollys_limits(string setting, double value)
+    {
+        var options = ValidOptions();
+        var breaker = options.CircuitBreaker;
+        switch (setting)
+        {
+            case "FailureRatio": breaker.FailureRatio = value; break;
+            case "SamplingSeconds": breaker.SamplingSeconds = value; break;
+            case "MinimumThroughput": breaker.MinimumThroughput = (int)value; break;
+            default: breaker.BreakSeconds = value; break;
+        }
+
+        AssertFails(options, $"Weir:CircuitBreaker:{setting}");
+    }
+
+    [Fact]
+    public void Circuit_breaker_defaults_to_the_spec_values()
+    {
+        var breaker = new GatewayOptions().CircuitBreaker;
+
+        Assert.Equal((0.5, 30.0, 5, 30.0), (breaker.FailureRatio, breaker.SamplingSeconds, breaker.MinimumThroughput, breaker.BreakSeconds));
+    }
+
     [Fact]
     public void Timeouts_default_to_the_spec_values()
     {

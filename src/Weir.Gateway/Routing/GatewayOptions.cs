@@ -40,6 +40,25 @@ public sealed class GatewayOptions
 
     /// <summary>Per-attempt timeout and overall deadline (SPEC §5.5).</summary>
     public TimeoutOptions Timeouts { get; set; } = new();
+
+    /// <summary>One circuit breaker per provider (SPEC §5.5).</summary>
+    public CircuitBreakerOptions CircuitBreaker { get; set; } = new();
+}
+
+/// <summary>
+/// The provider breaker: it opens when, within <see cref="SamplingSeconds"/>, at least <see cref="MinimumThroughput"/>
+/// attempts were made and at least <see cref="FailureRatio"/> of them were failures by SPEC §5.5's table; it stays
+/// open for <see cref="BreakSeconds"/>, then lets one attempt through to probe.
+/// </summary>
+public sealed class CircuitBreakerOptions
+{
+    public double FailureRatio { get; set; } = 0.5;
+
+    public double SamplingSeconds { get; set; } = 30;
+
+    public int MinimumThroughput { get; set; } = 5;
+
+    public double BreakSeconds { get; set; } = 30;
 }
 
 /// <summary>
