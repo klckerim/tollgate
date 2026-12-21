@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Configuration;
+using Weir.Gateway.RateLimiting;
 using Weir.Gateway.Routing;
 
 namespace Weir.Tests.Unit;
@@ -9,7 +10,9 @@ namespace Weir.Tests.Unit;
 /// </summary>
 public sealed class ShippedConfigurationTests
 {
-    private static readonly GatewayOptions Shipped = Load();
+    private static readonly IConfigurationRoot Configuration = LoadConfiguration();
+    private static readonly GatewayOptions Shipped = Configuration.GetSection(GatewayOptions.SectionName).Get<GatewayOptions>()
+        ?? throw new InvalidOperationException("The Weir section is missing.");
 
     [Fact]
     public void Shipped_configuration_passes_startup_validation()
@@ -45,7 +48,21 @@ public sealed class ShippedConfigurationTests
         Assert.All(Shipped.Providers.Values, provider => Assert.True(string.IsNullOrEmpty(provider.ApiKey)));
     }
 
-    private static GatewayOptions Load()
+    [Fact]
+    public void Shipped_configuration_keeps_forwarded_headers_off()
+    {
+        // Trusting a proxy belongs to the deployment's own settings (SPEC §5.3, §9), never to the shipped defaults.
+        var settings = Configuration.GetSection(ForwardedHeadersSettings.SectionName).Get<ForwardedHeadersSettings>();
+
+        Assert.NotNull(settings);
+        Assert.False(settings.Enabled);
+        Assert.Empty(settings.KnownNetworks);
+        Assert.Equal(1, settings.ForwardLimit);
+        Assert.True(new ForwardedHeadersSettingsValidator().Validate(null, settings).Succeeded);
+        Assert.Equal(300, Configuration.GetSection(IpRateLimitOptions.SectionName).Get<IpRateLimitOptions>()?.PermitsPerMinute);
+    }
+
+    private static IConfigurationRoot LoadConfiguration()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Weir.slnx")))
@@ -54,11 +71,8 @@ public sealed class ShippedConfigurationTests
         }
 
         Assert.NotNull(directory);
-        var configuration = new ConfigurationBuilder()
+        return new ConfigurationBuilder()
             .AddJsonFile(Path.Combine(directory.FullName, "src", "Weir.Gateway", "appsettings.json"), optional: false)
             .Build();
-
-        return configuration.GetSection(GatewayOptions.SectionName).Get<GatewayOptions>()
-            ?? throw new InvalidOperationException("The Weir section is missing.");
     }
 }

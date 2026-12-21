@@ -1,4 +1,5 @@
 using System.Net;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -43,6 +44,9 @@ public sealed class WeirAppFactory(
         // Empty rather than null, so it also overrides a ConnectionStrings__weir environment variable.
         builder.UseSetting($"ConnectionStrings:{DataExtensions.ConnectionName}", connectionString ?? string.Empty);
         builder.UseSetting("Database:MigrationRetryDelay", "00:00:00.200");
+        // In-process requests have no remote address, so every test request shares one per-IP partition; keep it out
+        // of the way unless a test sets its own limit.
+        builder.UseSetting("Weir:IpRateLimit:PermitsPerMinute", "1000000");
         foreach (var (key, value) in settings ?? new Dictionary<string, string?>())
         {
             builder.UseSetting(key, value);
@@ -50,6 +54,8 @@ public sealed class WeirAppFactory(
 
         builder.ConfigureTestServices(services =>
         {
+            services.AddSingleton<IStartupFilter, TestPeerAddressStartupFilter>();
+
             if (timeProvider is not null)
             {
                 services.AddSingleton(timeProvider);
@@ -91,4 +97,27 @@ public sealed class WeirAppFactory(
             throw new TimeoutException($"The gateway did not become ready within {ReadyTimeout}.");
         }
     }
+}
+
+/// <summary>
+/// Test-only: sets the connection's remote address from <see cref="Header"/>, before any of the app's middleware, so
+/// tests can act as distinct clients or as a proxy. TestServer leaves the remote address null otherwise.
+/// </summary>
+public sealed class TestPeerAddressStartupFilter : IStartupFilter
+{
+    public const string Header = "X-Test-Peer";
+
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+    {
+        app.Use((context, nextMiddleware) =>
+        {
+            if (context.Request.Headers.TryGetValue(Header, out var peer))
+            {
+                context.Connection.RemoteIpAddress = IPAddress.Parse(peer.ToString());
+            }
+
+            return nextMiddleware(context);
+        });
+        next(app);
+    };
 }

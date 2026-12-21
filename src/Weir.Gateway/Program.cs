@@ -28,7 +28,9 @@ builder.AddRateLimiting();
 
 var app = builder.Build();
 
+app.UseTrustedForwardedHeaders();
 app.UseOpenAiErrorHandler();
+app.UseClientIpRateLimit();
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseTenantRateLimit();
