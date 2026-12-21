@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.9 · Owner: Kerim · Last updated: 2026-12-22
+Status: Draft v0.10 · Owner: Kerim · Last updated: 2026-12-22
 
 ---
 
@@ -296,15 +296,23 @@ Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_
 
 ### 5.7 Observability
 - OpenTelemetry traces (ASP.NET Core, HttpClient, Npgsql), metrics and logs via Aspire ServiceDefaults.
-- Custom metrics, meter `Weir`:
-  - `weir.requests` (counter: tenant, alias, outcome)
-  - `weir.tokens` (counter: tenant, provider, model, type = input | output)
-  - `weir.cost.usd` (counter: tenant, provider, model)
-  - `weir.fallbacks` (counter: alias, from_provider, reason)
-  - `weir.upstream.duration` (histogram: provider, model)
-  - `weir.settle.failures` (counter)
-- `weir.requests` also counts requests that get no log row (401, `rate_limited`).
-- Where they fit, follow the OpenTelemetry GenAI semantic conventions (e.g. `gen_ai.client.token.usage`). Check their current status before naming metrics.
+- Custom metrics, meter `Weir`. The names are Weir's own, not the GenAI conventions, which are still in Development (ADR-0004). The gateway adds the meter to OpenTelemetry itself, so ServiceDefaults stays generic.
+  - `weir.requests` (counter): `weir.tenant`, `weir.alias`, `weir.outcome`.
+    - Every `/v1/*` request is counted exactly once, including those without a log row (401, `rate_limited`, `/v1/models`). Health probes are not counted.
+    - The outcome is the chat completion's log `error_code` (or `ok`), or the code of the OpenAI error Weir answered with. The per-IP limiter counts as `ip_rate_limited`.
+    - Otherwise the outcome comes from the status: `not_found`, `method_not_allowed`, `client_error` or `internal_error`.
+    - `weir.tenant` (the tenant's name) is absent before authentication. `weir.alias` is absent where there is none.
+  - `weir.tokens` (counter): `weir.tenant`, `weir.provider`, `weir.model`, `weir.token.type` = input | output.
+    - Counted per billed attempt, under the provider and model that billed it: reported usage, or the estimate where the provider may have billed (ADR-0003).
+  - `weir.cost.usd` (counter, USD): `weir.tenant`, `weir.provider`, `weir.model`. Per billed attempt at the configured prices; unpriced models are left out.
+  - `weir.fallbacks` (counter): `weir.alias`, `weir.from_provider`, `weir.fallback.reason` ∈ {`rate_limited`, `server_error`, `client_error`, `redirect`, `timeout`, `connection_failed`, `circuit_open`}. Skipping an open circuit counts.
+  - `weir.upstream.duration` (histogram, s): `weir.provider`, `weir.model`, plus `error.type` on failed attempts.
+    - Recorded per attempt made; skipped targets are not attempts.
+    - Buckets follow the GenAI conventions' recommendation, up to 60 s.
+  - `weir.settle.failures` (counter).
+  - `weir.pricing.missing` (counter): `weir.provider`, `weir.model`. One per billed attempt on a model without a price (§6).
+- Tag values are only Weir's own: the tenant name, configured aliases, provider keys, model ids, and fixed outcome and reason sets. A client's or provider's text never becomes a tag.
+- Traces: ASP.NET Core (health probes filtered out), HttpClient, and Npgsql through the Aspire integration.
 - Local: Aspire dashboard. Production: Azure Monitor / Application Insights — watch the free ingestion allowance.
 
 ### 5.8 MockProvider
