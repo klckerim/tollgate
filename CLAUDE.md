@@ -1,6 +1,6 @@
-# CLAUDE.md — Tollgate
+# CLAUDE.md — Weir
 
-Tollgate is a small OpenAI-compatible LLM gateway in .NET: per-app API keys, daily token budgets, rate limits, provider fallback, usage and cost logging.
+Weir is a small OpenAI-compatible LLM gateway in .NET: per-app API keys, daily token budgets, rate limits, provider fallback, usage and cost logging.
 
 Read these before working:
 - `SPEC.md` — what to build, scope per milestone, acceptance criteria. **Source of truth.**
@@ -12,15 +12,25 @@ Read these before working:
 - Small steps. One step = one coherent change that builds, passes all tests and is committed. Follow the build order in SPEC §10 unless I say otherwise.
 - Before starting a step, tell me in 2–3 lines what you'll change and how you'll test it.
 - If the SPEC is ambiguous, or a change would deviate from the SPEC or an ADR: stop and ask, or propose a new ADR in `docs/adr/`. Never change scope silently.
-- Commit after each step. Don't push unless I ask.
+- After each step: `scripts/verify.sh full` green → commit → push. Stop and ask only for decisions that deviate from SPEC/ADR, new packages, or anything irreversible.
+- After each step, append 3–5 bullets to `.notes/interview-notes.md` (decision, rejected alternative, trade-off, likely interview question). `.notes/` is personal and gitignored: never commit it.
 - At the end of a session, or when I say "wrap up": update `PROGRESS.md` (done / in progress / next step / open questions) and commit.
 
 ## Commands
 - Build: `dotnet build`
-- Test: `dotnet test` (Docker must be running for Testcontainers)
-- Run locally: `dotnet run --project src/Tollgate.AppHost` (gateway + PostgreSQL + MockProvider, Aspire dashboard)
-- Create a tenant: `dotnet run --project src/Tollgate.Gateway -- tenants create --name <name> --daily-limit <tokens> --rpm <n> --aliases <a,b>`
+- Test: `dotnet test --solution Weir.slnx` (Docker must be running for Testcontainers). One test: `dotnet test --solution Weir.slnx --filter-method "*.Live_health_check_returns_200"`.
+  - Tests run on Microsoft.Testing.Platform (`global.json` → `test.runner`) because xunit.v3 4.x is MTP-based and the .NET 10 SDK no longer runs MTP projects through VSTest; pass `--solution` / `--project`, not a positional path.
+- Full local check: `scripts/verify.sh full` (same as CI); `scripts/verify.sh fast` = format + build only.
+- Run locally: `dotnet run --project src/Weir.AppHost` (gateway + PostgreSQL + MockProvider, Aspire dashboard). Building the AppHost needs the Aspire CLI bundle in `~/.aspire`; `scripts/verify.sh` installs it on first run (~370 MB).
+- Create a tenant in the local AppHost database (AppHost running; PostgreSQL on `localhost:55432`, password generated once and kept in the AppHost's secrets, which `aspire secret` reads; the AppHost runs as `Production`):
+  ```sh
+  ConnectionStrings__weir="Host=localhost;Port=55432;Database=weir;Username=postgres;Password=$(dotnet dnx --yes aspire.cli@17.0.2 -- secret get Parameters:postgres-password --environment Production --apphost src/Weir.AppHost/Weir.AppHost.csproj)" \
+    dotnet run -v q --project src/Weir.Gateway -- tenants create --name demo --daily-limit 200000 --rpm 60 --aliases mock
+  ```
+  - Also `tenants deactivate --name <name>` and `tenants list`. Aliases must exist in `Weir:Aliases`; in Development, `appsettings.Development.json` defines the `mock` alias (MockProvider, step 9). stdout carries only the new key (`-v q` keeps `dotnet run`'s banner off stdout, so `KEY=$(…)` works); messages go to stderr; exit codes 0 ok, 1 failed, 2 bad arguments. The CLI never migrates: start the gateway once first. Keep `aspire.cli@<version>` in step with the Aspire packages.
+  - The gateway's `launchSettings.json` sets `ASPNETCORE_ENVIRONMENT=Development`, so `dotnet run` also reads its user-secrets (e.g. `ConnectionStrings:weir`).
 - Format check: `dotnet format --verify-no-changes`
+- Add a migration: `dotnet tool restore` once, then `dotnet ef migrations add <Name> --project src/Weir.Gateway --output-dir Data/Migrations`. `Migrations_are_up_to_date_with_the_model` fails if the model changes without one.
 
 ## Stack and allowed packages
 - .NET 10 (LTS) pinned in `global.json`, latest C#, ASP.NET Core Minimal APIs, `System.Text.Json` only.
@@ -31,7 +41,8 @@ Read these before working:
   - `Microsoft.Extensions.Http.Resilience`
   - `Microsoft.ML.Tokenizers`, `Microsoft.ML.Tokenizers.Data.O200kBase`
   - `OpenTelemetry.*`, `Azure.Monitor.OpenTelemetry.AspNetCore`
-  - Tests: xUnit v3, `xunit.runner.visualstudio`, `Microsoft.NET.Test.Sdk`, `Microsoft.AspNetCore.Mvc.Testing`, `Testcontainers.PostgreSql`
+  - Local tools (`dotnet-tools.json`): `dotnet-ef`
+  - Tests: xUnit v3, `Microsoft.AspNetCore.Mvc.Testing`, `Testcontainers.PostgreSql`. No VSTest packages (`Microsoft.NET.Test.Sdk`, `xunit.runner.visualstudio`): `dotnet test` and C# Dev Kit both run xunit.v3 natively over MTP.
 - Ask before adding anything else. In particular: no FluentAssertions (commercial license since v8; use xUnit `Assert`), no mocking library (fakes are hand-written), no MediatR, no Newtonsoft.Json.
 
 ## Code rules
@@ -40,13 +51,13 @@ Read these before working:
 - Nullable enabled, `TreatWarningsAsErrors`, file-scoped namespaces, records for DTOs.
 - EF Core for schema, migrations and simple queries. Budget reserve / settle / release are explicit SQL (SPEC §5.4).
 - Pass `CancellationToken` through every async call; respect `HttpContext.RequestAborted`.
-  - Exception: settle, release and the usage-log write use `CancellationToken.None` with their own short timeout — they must complete even if the client disconnects (SPEC §5.4).
+  - Exception: settle, release and the usage-log write use `CancellationToken.None` with their own short timeout — they must complete even if the client disconnects (SPEC §5.4). The reserve statement too, once sent: the request token only covers getting a connection, because a cancellation after the commit would leak the reservation. If `RequestAborted` has fired by the time the reserve returns, release at once and don't go upstream (ADR-0002).
 - Use `TimeProvider` for all time, so day boundaries are testable.
 - All timeouts and circuit-breaker settings come from configuration (SPEC §5.5).
 - Errors returned to clients use the OpenAI error shape (SPEC §5.1).
 
 ## Never
-- Never log or store prompt/completion content, Tollgate API keys or provider keys.
+- Never log or store prompt/completion content, Weir API keys or provider keys.
 - Never forward the client's `Authorization` header upstream. Upstream headers are an allow-list (ADR-0001).
 - Never retry the same provider for a chat completion — it can bill twice. Falling back to the next target is the only retry (SPEC §5.5).
 - Never settle or release a reservation against "today": always use the day stored with the reservation (SPEC §5.4).

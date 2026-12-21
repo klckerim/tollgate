@@ -4,7 +4,7 @@ Status: Accepted · Date: 2026-12-21
 
 ## Context
 
-For `/v1/chat/completions` Tollgate must:
+For `/v1/chat/completions` Weir must:
 
 1. Read and rewrite the request body (alias → real model id, token estimate).
 2. Try several providers in order and fall back on 429 / 5xx / timeout (full rules in SPEC §5.5) — **before anything is sent to the client**.
@@ -17,11 +17,11 @@ YARP is Microsoft's reverse-proxy toolkit for .NET and the obvious first candida
 
 ### A. YARP (`IHttpForwarder` direct forwarding + transforms)
 - \+ Built for high-throughput forwarding; connection and header handling done right.
-- − Its strength is moving bodies through **without interpreting them**. Tollgate has to buffer and rewrite the request body, replay it against a different destination, keep an upstream error response from reaching the client so a fallback can run, and parse the response body. Each of these works against YARP's model.
+- − Its strength is moving bodies through **without interpreting them**. Weir has to buffer and rewrite the request body, replay it against a different destination, keep an upstream error response from reaching the client so a fallback can run, and parse the response body. Each of these works against YARP's model.
 - − More framework surface to explain, for little benefit at this scale.
 
 ### B. Named `HttpClient` per provider (`IHttpClientFactory`) + `Microsoft.Extensions.Http.Resilience`
-- \+ Tollgate treats every upstream call as an API call: parse JSON, rewrite, send, read JSON. `HttpClient` fits exactly.
+- \+ Weir treats every upstream call as an API call: parse JSON, rewrite, send, read JSON. `HttpClient` fits exactly.
 - \+ Fallback is a plain loop over targets. Nothing is written to the client until an attempt succeeds.
 - \+ Per-provider timeout and circuit breaker come from the resilience pipeline.
 - \+ Streaming in v1 stays simple: `HttpCompletionOption.ResponseHeadersRead`, read SSE lines while writing them to the client.

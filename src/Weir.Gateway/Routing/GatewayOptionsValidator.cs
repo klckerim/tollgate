@@ -1,0 +1,95 @@
+using Microsoft.Extensions.Options;
+
+namespace Weir.Gateway.Routing;
+
+/// <summary>Checked at startup: a gateway with a broken route table must not start.</summary>
+public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
+{
+    /// <summary>Kestrel's default <c>MaxRequestBodySize</c>; above it Kestrel rejects the body before Weir sees it.</summary>
+    private const long KestrelMaxRequestBodyBytes = 30_000_000;
+
+    public ValidateOptionsResult Validate(string? name, GatewayOptions options)
+    {
+        var errors = new List<string>();
+
+        foreach (var (provider, settings) in options.Providers)
+        {
+            if (!Uri.TryCreate(settings.BaseUrl, UriKind.Absolute, out var uri)
+                || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+            {
+                errors.Add($"Weir:Providers:{provider}:BaseUrl must be an absolute http(s) URL.");
+            }
+            else if (uri.Scheme == Uri.UriSchemeHttp && !string.IsNullOrEmpty(settings.ApiKey) && !uri.IsLoopback)
+            {
+                errors.Add($"Weir:Providers:{provider}:BaseUrl must use https: the provider has an API key.");
+            }
+        }
+
+        foreach (var (alias, targets) in options.Aliases)
+        {
+            if (targets.Count == 0)
+            {
+                errors.Add($"Weir:Aliases:{alias} needs at least one target.");
+            }
+
+            for (var i = 0; i < targets.Count; i++)
+            {
+                if (!options.Providers.ContainsKey(targets[i].Provider))
+                {
+                    errors.Add($"Weir:Aliases:{alias}:{i}:Provider '{targets[i].Provider}' is not configured under Weir:Providers.");
+                }
+
+                if (string.IsNullOrWhiteSpace(targets[i].Model))
+                {
+                    errors.Add($"Weir:Aliases:{alias}:{i}:Model is required.");
+                }
+            }
+        }
+
+        var priced = new HashSet<(string Provider, string Model)>();
+        for (var i = 0; i < options.Pricing.Count; i++)
+        {
+            var price = options.Pricing[i];
+            if (!options.Providers.ContainsKey(price.Provider))
+            {
+                errors.Add($"Weir:Pricing:{i}:Provider '{price.Provider}' is not configured under Weir:Providers.");
+            }
+
+            if (string.IsNullOrWhiteSpace(price.Model))
+            {
+                errors.Add($"Weir:Pricing:{i}:Model is required.");
+            }
+            else if (!priced.Add((price.Provider.ToUpperInvariant(), price.Model)))
+            {
+                errors.Add($"Weir:Pricing:{i} prices {price.Provider} '{price.Model}' a second time.");
+            }
+
+            if (price.InputPer1M < 0 || price.OutputPer1M < 0)
+            {
+                errors.Add($"Weir:Pricing:{i} prices must not be negative.");
+            }
+        }
+
+        if (options.MaxRequestBodyBytes is <= 0 or > KestrelMaxRequestBodyBytes)
+        {
+            errors.Add($"Weir:MaxRequestBodyBytes must be between 1 and {KestrelMaxRequestBodyBytes} (Kestrel's limit).");
+        }
+
+        if (options.MaxResponseBodyBytes is <= 0 or > int.MaxValue)
+        {
+            errors.Add("Weir:MaxResponseBodyBytes must be between 1 and 2147483647.");
+        }
+
+        if (options.DefaultCompletionReserve <= 0)
+        {
+            errors.Add("Weir:DefaultCompletionReserve must be positive.");
+        }
+
+        if (options.EstimatorExactCountMaxChars <= 0)
+        {
+            errors.Add("Weir:EstimatorExactCountMaxChars must be positive.");
+        }
+
+        return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);
+    }
+}

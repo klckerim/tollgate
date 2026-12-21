@@ -1,0 +1,59 @@
+using Weir.Gateway.Providers;
+
+namespace Weir.Gateway.Routing;
+
+/// <summary>The <c>Weir</c> configuration section (SPEC §5.5).</summary>
+public sealed class GatewayOptions
+{
+    public const string SectionName = "Weir";
+
+    public Dictionary<string, ProviderOptions> Providers { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Alias → targets in fallback order.</summary>
+    public Dictionary<string, List<AliasTarget>> Aliases { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Price per (provider, model). A list, not a dictionary keyed by model id: model ids contain <c>/</c> and may
+    /// contain <c>:</c>, the configuration key separator (SPEC §5.5). A target without a price gets no cost.
+    /// </summary>
+    public List<ModelPrice> Pricing { get; set; } = [];
+
+    /// <summary>Larger request bodies get a 413 (SPEC §5.1). At most Kestrel's own limit (30,000,000 bytes).</summary>
+    public long MaxRequestBodyBytes { get; set; } = 4 * 1024 * 1024;
+
+    /// <summary>
+    /// Larger (decompressed) provider responses fail the attempt, so a misbehaving provider can't exhaust memory.
+    /// </summary>
+    public long MaxResponseBodyBytes { get; set; } = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// Completion tokens reserved when the request sets neither <c>max_completion_tokens</c> nor <c>max_tokens</c>
+    /// (SPEC §5.1).
+    /// </summary>
+    public long DefaultCompletionReserve { get; set; } = 512;
+
+    /// <summary>
+    /// Characters per request the estimator tokenizes exactly; text beyond them is bounded by its UTF-8 byte count, so
+    /// a huge prompt can't cost seconds of CPU (SPEC §5.4).
+    /// </summary>
+    public int EstimatorExactCountMaxChars { get; set; } = 262_144;
+}
+
+/// <summary>USD per million tokens. Output covers every billed output token, thinking tokens included.</summary>
+public sealed class ModelPrice
+{
+    public string Provider { get; set; } = string.Empty;
+
+    public string Model { get; set; } = string.Empty;
+
+    public decimal InputPer1M { get; set; }
+
+    public decimal OutputPer1M { get; set; }
+}
+
+public sealed class AliasTarget
+{
+    public string Provider { get; set; } = string.Empty;
+
+    public string Model { get; set; } = string.Empty;
+}
