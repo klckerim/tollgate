@@ -51,12 +51,14 @@ public sealed class TokenEstimatorTests
               {"role":"assistant","content":null,"tool_calls":[
                 {"id":"1","type":"function","function":{"name":"hello world","arguments":"Hello, world!"}},
                 {"id":"2","type":"function","function":{"name":7,"arguments":null}},
+                {"id":"3","type":"function","function":{"name":"hello world","arguments":{"city":"Ankara"}}},
                 "not a call"
               ]}
             ]}
             """));
 
-        Assert.Equal(2 + 4, estimate.PromptTokens);
+        // A name or arguments that aren't a string count by their JSON size: 7 is 1 byte, the object 17.
+        Assert.Equal(2 + 4 + 1 + 2 + """{"city":"Ankara"}""".Length, estimate.PromptTokens);
     }
 
     [Theory]
@@ -74,8 +76,8 @@ public sealed class TokenEstimatorTests
 
     [Theory]
     [InlineData("""{"messages":"not an array"}""")]
-    [InlineData("""{"messages":[42, "text", ["nested"], null, {"role":"user"}, {"content":7}]}""")]
-    [InlineData("""{"messages":[{"content":[{"type":"text"}, {"type":"text","text":7}, null]}]}""")]
+    [InlineData("""{"messages":[42, "text", ["nested"], null, {"role":"user"}, {"content":null}]}""")]
+    [InlineData("""{"messages":[{"content":[{"type":"text"}, {"type":"text","text":null}, null]}]}""")]
     [InlineData("""{"messages":[{"role":"user","content":"hello world"}],"tools":null,"response_format":null}""", 2)]
     [InlineData("""{}""")]
     public void Malformed_messages_count_as_no_prompt_tokens_without_throwing(string json, long expected = 0)
@@ -106,6 +108,16 @@ public sealed class TokenEstimatorTests
         var estimate = _estimator.Estimate(body);
 
         Assert.Equal(2 + parts.Sum(part => (long)Encoding.UTF8.GetByteCount(part)), estimate.PromptTokens);
+    }
+
+    [Theory]
+    [InlineData("""{"messages":[{"role":"user","content":7}]}""", 1)]
+    [InlineData("""{"messages":[{"role":"user","content":{"text":"hello world"}}]}""", 22)]
+    [InlineData("""{"messages":[{"role":"user","content":[{"type":"text","text":{"value":"hello world"}}]}]}""", 23)]
+    [InlineData("""{"messages":[{"role":"user","content":[{"type":"text","text":true}]}]}""", 4)]
+    public void Malformed_text_counts_its_json_size_instead_of_nothing(string json, long expected)
+    {
+        Assert.Equal(expected, _estimator.Estimate(Body(json)).PromptTokens);
     }
 
     [Fact]

@@ -69,14 +69,22 @@ public sealed class TokenEstimator
         }
 
         var completion = Saturating.Multiply(limits.MaxTokens ?? _defaultCompletionReserve, limits.Choices);
-        var prompt = new PromptCounter(_maxExactChars).Count(body["messages"])
-            + JsonByteCount(body["tools"])
-            + JsonByteCount(body["response_format"]);
+        // One writer per request, reset for every node it measures. Stream.Null: only the count is needed; its buffer
+        // grows to the largest single value, bounded by MaxRequestBodyBytes.
+        using var writer = new Utf8JsonWriter(Stream.Null, CompactUnescaped);
+        var counter = new PromptCounter(_maxExactChars, writer);
+        var prompt = counter.Count(body["messages"])
+            + counter.JsonByteCount(body["tools"])
+            + counter.JsonByteCount(body["response_format"]);
         return new TokenEstimate(prompt, completion);
     }
 
     /// <summary>Counts one request's prompt, spending the exact-count allowance as it goes.</summary>
-    private struct PromptCounter(int maxExactChars)
+    /// <remarks>
+    /// Text is tokenized; everything else, including a malformed value where text belongs, is counted by its JSON size:
+    /// never zero for content a lenient provider might accept and bill.
+    /// </remarks>
+    private struct PromptCounter(int maxExactChars, Utf8JsonWriter writer)
     {
         private long _exactCharsLeft = maxExactChars;
 
@@ -96,23 +104,19 @@ public sealed class TokenEstimator
                     continue;
                 }
 
-                switch (message["content"])
+                if (message["content"] is JsonArray parts)
                 {
-                    case JsonValue content when content.TryGetValue(out string? text):
-                        tokens += Count(text);
-                        break;
-
-                    case JsonArray parts:
-                        foreach (var part in parts)
-                        {
-                            // Anything that isn't a text part (an image, audio, a file, or a malformed part) is counted
-                            // by its size: never zero for content a provider might bill.
-                            tokens += part is JsonObject textPart && StringOf(textPart["type"]) == "text"
-                                ? Count(StringOf(textPart["text"]))
-                                : JsonByteCount(part);
-                        }
-
-                        break;
+                    foreach (var part in parts)
+                    {
+                        // Anything that isn't a text part (an image, audio, a file, or a malformed part) counts by size.
+                        tokens += part is JsonObject textPart && StringOf(textPart["type"]) == "text"
+                            ? CountText(textPart["text"])
+                            : JsonByteCount(part);
+                    }
+                }
+                else
+                {
+                    tokens += CountText(message["content"]);
                 }
 
                 // Earlier tool calls are sent back to the model as text; in agent loops they are often most of the history.
@@ -122,13 +126,31 @@ public sealed class TokenEstimator
                     {
                         if (call is JsonObject toolCall && toolCall["function"] is JsonObject function)
                         {
-                            tokens += Count(StringOf(function["name"])) + Count(StringOf(function["arguments"]));
+                            tokens += CountText(function["name"]) + CountText(function["arguments"]);
                         }
                     }
                 }
             }
 
             return tokens;
+        }
+
+        /// <summary>The <c>o200k_base</c> tokens of a string; anything else but null counts its JSON size.</summary>
+        private long CountText(JsonNode? node) =>
+            node is JsonValue value && value.TryGetValue(out string? text) ? Count(text) : JsonByteCount(node);
+
+        /// <summary>The UTF-8 byte length of a node's compact JSON; 0 for an absent or null node.</summary>
+        public readonly long JsonByteCount(JsonNode? node)
+        {
+            if (node is null)
+            {
+                return 0;
+            }
+
+            writer.Reset(Stream.Null);
+            node.WriteTo(writer);
+            writer.Flush();
+            return writer.BytesCommitted;
         }
 
         private long Count(string? text)
@@ -146,21 +168,6 @@ public sealed class TokenEstimator
             _exactCharsLeft -= text.Length;
             return CountExactly(text);
         }
-    }
-
-    /// <summary>The UTF-8 byte length of a node's compact JSON; 0 for an absent or null node.</summary>
-    private static long JsonByteCount(JsonNode? node)
-    {
-        if (node is null)
-        {
-            return 0;
-        }
-
-        // Stream.Null: only the count is needed. The body is bounded by MaxRequestBodyBytes, and so is the buffer.
-        using var writer = new Utf8JsonWriter(Stream.Null, CompactUnescaped);
-        node.WriteTo(writer);
-        writer.Flush();
-        return writer.BytesCommitted;
     }
 
     private static string? StringOf(JsonNode? node) =>
