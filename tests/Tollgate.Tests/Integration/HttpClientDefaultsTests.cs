@@ -2,6 +2,7 @@ using System.Net;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Tollgate.Tests.Infrastructure;
 
 namespace Tollgate.Tests.Integration;
 
@@ -9,14 +10,14 @@ namespace Tollgate.Tests.Integration;
 /// Guards SPEC §5.5: a chat completion must never be retried on the same provider, so the app's
 /// HttpClient defaults must not add a retrying handler (as the Aspire ServiceDefaults template does).
 /// </summary>
-public sealed class HttpClientDefaultsTests(WebApplicationFactory<Program> factory)
-    : IClassFixture<WebApplicationFactory<Program>>
+public sealed class HttpClientDefaultsTests
 {
     [Fact]
     public async Task Http_clients_do_not_retry_failed_requests()
     {
         var upstream = new CountingHandler(HttpStatusCode.ServiceUnavailable);
-        using var app = factory.WithWebHostBuilder(web => web.ConfigureTestServices(services =>
+        await using var factory = new TollgateAppFactory(TollgateAppFactory.UnreachableDatabase);
+        await using var app = factory.WithWebHostBuilder(web => web.ConfigureTestServices(services =>
             services.AddHttpClient("probe").ConfigurePrimaryHttpMessageHandler(() => upstream)));
         var client = app.Services.GetRequiredService<IHttpClientFactory>().CreateClient("probe");
 

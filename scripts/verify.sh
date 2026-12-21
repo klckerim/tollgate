@@ -12,6 +12,20 @@ esac
 
 cd "$(dirname "$0")/.."
 
+echo "==> aspire bundle"
+# Building the C# AppHost needs the Aspire CLI bundle (DCP + dashboard, ~370 MB). The build's own
+# auto-setup gives up after 120 s on a slow network, so install it here, once per Aspire version.
+# `setup` writes .aspire-bundle-version and the bundle link last, so an interrupted install is retried.
+aspire_version="$(sed -n 's/.*"Aspire.Hosting.AppHost" Version="\([^"]*\)".*/\1/p' Directory.Packages.props)"
+if [[ -z "$aspire_version" ]]; then
+  echo "Aspire.Hosting.AppHost version not found in Directory.Packages.props" >&2
+  exit 1
+fi
+aspire_home="$HOME/.aspire"
+if [[ "$(cut -d+ -f1 "$aspire_home/.aspire-bundle-version" 2>/dev/null)" != "$aspire_version" || ! -d "$aspire_home/bundle/dcp" ]]; then
+  dotnet dnx --yes "aspire.cli@${aspire_version}" -- setup --install-path "$aspire_home"
+fi
+
 echo "==> restore"
 dotnet restore Tollgate.slnx --nologo
 

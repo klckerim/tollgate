@@ -15,6 +15,9 @@ public static class HealthEndpoints
             Predicate = check => check.Tags.Contains(HealthCheckTags.Live),
         });
 
+        // Readiness runs every check: the database is reachable and migrations are applied.
+        app.MapHealthChecks("/health/ready");
+
         return app;
     }
 }
