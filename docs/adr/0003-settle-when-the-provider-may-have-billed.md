@@ -52,7 +52,7 @@ A client disconnect after the body was sent is logged as 499 / `client_disconnec
 - Harder: an unreliable provider costs tenants budget. Every attempt that times out costs one estimate, and a request with fallback can cost up to (number of targets) × estimate. The circuit breaker (step 6.4) limits how often that happens. This is the trade-off: availability against under-counting, and the price is over-counting.
 - Harder: the attempt loop must know, per attempt, whether the body was sent and which reservation it holds. `BudgetStore` needs a settle without a log row. The final log row then aggregates all attempts.
 - A request can end in `429 budget_exceeded` after it has already reached a provider. The client sees a budget error rather than an upstream error, and that is accurate: the budget is what stopped it.
-- Until step 6 implements this, the step 5.3 code still releases on a client disconnect, an upstream exception and an internal error after the body was sent. This is tracked in PROGRESS.md.
+- Implemented in step 6 (2026-12-22): `SentTrackingContent` marks an attempt as sent, `AttemptDecision` holds the table, the attempt loop in `ChatCompletionHandler` settles billed attempts with `BudgetStore.SettleWithoutLogAsync` and reserves again before a fallback. A body read that fails after the status arrived is classified by the status (SPEC §5.1), so a 2xx with a broken body is settled at the estimate without a fallback.
 
 ## Revisit when
 - A provider documents that it doesn't bill cancelled or timed-out requests, or Weir starts sending a completion limit upstream (SPEC §13). Either one shrinks the over-count. Or:
