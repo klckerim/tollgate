@@ -1,23 +1,21 @@
 using System.Text.Json.Serialization;
 using Tollgate.Gateway.Auth;
+using Tollgate.Gateway.Routing;
 
 namespace Tollgate.Gateway.Endpoints;
 
 public static class ModelsEndpoints
 {
-    private const string AliasesSection = "Tollgate:Aliases";
-
     /// <summary>
     /// <c>GET /v1/models</c>: the tenant's allowed aliases that exist in configuration, in the OpenAI list shape
     /// (SPEC §5.1). Writes no request_log row.
     /// </summary>
     public static RouteGroupBuilder MapModels(this RouteGroupBuilder v1)
     {
-        v1.MapGet("/models", (HttpContext context, IConfiguration configuration) =>
+        v1.MapGet("/models", (HttpContext context, AliasCatalog aliases) =>
         {
             var tenant = context.GetTenant();
-            var models = configuration.GetSection(AliasesSection).GetChildren()
-                .Select(alias => alias.Key)
+            var models = aliases.Names
                 .Where(tenant.AllowedAliases.Contains)
                 .Order(StringComparer.Ordinal)
                 .Select(alias => new ModelEntry(alias))

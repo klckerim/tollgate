@@ -8,10 +8,7 @@ namespace Tollgate.Tests.Integration;
 /// <summary>Acceptance criterion 1 (SPEC §7).</summary>
 public sealed class AuthenticationTests(PostgresFixture postgres)
 {
-    private static readonly Dictionary<string, string?> Aliases = new()
-    {
-        ["Tollgate:Aliases:fast:0:Provider"] = "primary",
-    };
+    private static readonly Dictionary<string, string?> Aliases = TestSettings.Gateway();
 
     private static CancellationToken CancellationToken => TestContext.Current.CancellationToken;
 

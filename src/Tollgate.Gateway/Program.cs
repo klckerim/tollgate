@@ -2,6 +2,7 @@ using Tollgate.Gateway.Auth;
 using Tollgate.Gateway.Cli;
 using Tollgate.Gateway.Data;
 using Tollgate.Gateway.Endpoints;
+using Tollgate.Gateway.Routing;
 using Tollgate.ServiceDefaults;
 
 if (TenantsCli.IsInvocation(args))
@@ -14,6 +15,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.AddServiceDefaults();
 builder.AddData();
 builder.AddAuth();
+builder.AddAliasRouting();
 
 var app = builder.Build();
 

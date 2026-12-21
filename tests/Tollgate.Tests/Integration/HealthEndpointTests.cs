@@ -57,6 +57,20 @@ public sealed class HealthEndpointTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public void Startup_fails_with_an_invalid_route_table()
+    {
+        using var app = new TollgateAppFactory(TollgateAppFactory.UnreachableDatabase, new Dictionary<string, string?>
+        {
+            ["Tollgate:Aliases:fast:0:Provider"] = "nowhere",
+            ["Tollgate:Aliases:fast:0:Model"] = "m",
+        });
+
+        var exception = Assert.ThrowsAny<Exception>(() => app.CreateClient());
+
+        Assert.Contains("'nowhere' is not configured", exception.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Startup_fails_without_a_connection_string()
     {
         using var app = new TollgateAppFactory(connectionString: null);

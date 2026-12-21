@@ -25,9 +25,9 @@ Read these before working:
 - Create a tenant in the local AppHost database (AppHost running; PostgreSQL on `localhost:55432`, password generated once and kept in the AppHost's secrets, which `aspire secret` reads; the AppHost runs as `Production`):
   ```sh
   ConnectionStrings__tollgate="Host=localhost;Port=55432;Database=tollgate;Username=postgres;Password=$(dotnet dnx --yes aspire.cli@17.0.2 -- secret get Parameters:postgres-password --environment Production --apphost src/Tollgate.AppHost/Tollgate.AppHost.csproj)" \
-    dotnet run -v q --project src/Tollgate.Gateway -- tenants create --name demo --daily-limit 200000 --rpm 60 --aliases fast
+    dotnet run -v q --project src/Tollgate.Gateway -- tenants create --name demo --daily-limit 200000 --rpm 60 --aliases mock
   ```
-  - Also `tenants deactivate --name <name>` and `tenants list`. Aliases must exist in `Tollgate:Aliases`. stdout carries only the new key (`-v q` keeps `dotnet run`'s banner off stdout, so `KEY=$(…)` works); messages go to stderr; exit codes 0 ok, 1 failed, 2 bad arguments. The CLI never migrates: start the gateway once first. Keep `aspire.cli@<version>` in step with the Aspire packages.
+  - Also `tenants deactivate --name <name>` and `tenants list`. Aliases must exist in `Tollgate:Aliases`; in Development, `appsettings.Development.json` defines the `mock` alias (MockProvider, step 9). stdout carries only the new key (`-v q` keeps `dotnet run`'s banner off stdout, so `KEY=$(…)` works); messages go to stderr; exit codes 0 ok, 1 failed, 2 bad arguments. The CLI never migrates: start the gateway once first. Keep `aspire.cli@<version>` in step with the Aspire packages.
   - The gateway's `launchSettings.json` sets `ASPNETCORE_ENVIRONMENT=Development`, so `dotnet run` also reads its user-secrets (e.g. `ConnectionStrings:tollgate`).
 - Format check: `dotnet format --verify-no-changes`
 - Add a migration: `dotnet tool restore` once, then `dotnet ef migrations add <Name> --project src/Tollgate.Gateway --output-dir Data/Migrations`. `Migrations_are_up_to_date_with_the_model` fails if the model changes without one.

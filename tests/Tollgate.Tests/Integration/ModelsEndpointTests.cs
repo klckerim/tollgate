@@ -14,12 +14,7 @@ public sealed class ModelsEndpointTests(PostgresFixture postgres)
     {
         var connectionString = await postgres.CreateMigratedDatabaseAsync(CancellationToken);
         var key = await TestTenants.CreateAsync(connectionString, "demo", ["writer", "fast", "retired"], CancellationToken);
-        await using var app = new TollgateAppFactory(connectionString, new Dictionary<string, string?>
-        {
-            ["Tollgate:Aliases:fast:0:Provider"] = "primary",
-            ["Tollgate:Aliases:writer:0:Provider"] = "primary",
-            ["Tollgate:Aliases:smart:0:Provider"] = "secondary",
-        });
+        await using var app = new TollgateAppFactory(connectionString, TestSettings.Gateway());
         using var client = AuthenticationTests.ClientWithKey(app, key);
 
         using var response = await client.GetAsync("/v1/models", CancellationToken);

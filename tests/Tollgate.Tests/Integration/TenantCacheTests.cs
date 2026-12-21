@@ -9,9 +9,8 @@ namespace Tollgate.Tests.Integration;
 /// <summary>Tenant cache behaviour (SPEC §5.2): positive TTL, negative TTL and size limit, cache hits without a database.</summary>
 public sealed class TenantCacheTests(PostgresFixture postgres)
 {
-    private static readonly Dictionary<string, string?> Settings = new()
+    private static readonly Dictionary<string, string?> Settings = new(TestSettings.Gateway())
     {
-        ["Tollgate:Aliases:fast:0:Provider"] = "primary",
         ["Tollgate:TenantCache:TtlSeconds"] = "60",
         ["Tollgate:TenantCache:NegativeTtlSeconds"] = "10",
     };
