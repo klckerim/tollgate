@@ -125,6 +125,45 @@ public sealed class GatewayOptionsTests
     }
 
     [Fact]
+    public void Price_must_name_a_configured_provider()
+    {
+        var options = ValidOptions();
+        options.Pricing.Add(new ModelPrice { Provider = "nope", Model = "p-model" });
+
+        AssertFails(options, "Weir:Pricing:1:Provider 'nope'");
+    }
+
+    [Fact]
+    public void Price_needs_a_model()
+    {
+        var options = ValidOptions();
+        options.Pricing[0].Model = " ";
+
+        AssertFails(options, "Weir:Pricing:0:Model");
+    }
+
+    [Theory]
+    [InlineData(-0.01, 1)]
+    [InlineData(1, -0.01)]
+    public void Prices_must_not_be_negative(double input, double output)
+    {
+        var options = ValidOptions();
+        options.Pricing[0].InputPer1M = (decimal)input;
+        options.Pricing[0].OutputPer1M = (decimal)output;
+
+        AssertFails(options, "must not be negative");
+    }
+
+    [Fact]
+    public void A_model_is_priced_only_once()
+    {
+        var options = ValidOptions();
+        options.Pricing.Add(new ModelPrice { Provider = "PRIMARY", Model = "p-model", InputPer1M = 9 });
+
+        AssertFails(options, "a second time");
+    }
+
+    [Fact]
     public void Alias_catalog_keeps_targets_in_fallback_order_and_is_case_sensitive()
     {
         var catalog = new AliasCatalog(Microsoft.Extensions.Options.Options.Create(ValidOptions()));
@@ -149,6 +188,7 @@ public sealed class GatewayOptionsTests
                 new AliasTarget { Provider = "secondary", Model = "s-model" },
             ],
         },
+        Pricing = { new ModelPrice { Provider = "primary", Model = "p-model", InputPer1M = 0.17m, OutputPer1M = 0.36m } },
     };
 
     private static void AssertFails(GatewayOptions options, string expectedMessagePart)

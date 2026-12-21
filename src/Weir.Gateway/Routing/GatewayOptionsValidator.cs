@@ -46,6 +46,30 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
             }
         }
 
+        var priced = new HashSet<(string Provider, string Model)>();
+        for (var i = 0; i < options.Pricing.Count; i++)
+        {
+            var price = options.Pricing[i];
+            if (!options.Providers.ContainsKey(price.Provider))
+            {
+                errors.Add($"Weir:Pricing:{i}:Provider '{price.Provider}' is not configured under Weir:Providers.");
+            }
+
+            if (string.IsNullOrWhiteSpace(price.Model))
+            {
+                errors.Add($"Weir:Pricing:{i}:Model is required.");
+            }
+            else if (!priced.Add((price.Provider.ToUpperInvariant(), price.Model)))
+            {
+                errors.Add($"Weir:Pricing:{i} prices {price.Provider} '{price.Model}' a second time.");
+            }
+
+            if (price.InputPer1M < 0 || price.OutputPer1M < 0)
+            {
+                errors.Add($"Weir:Pricing:{i} prices must not be negative.");
+            }
+        }
+
         if (options.MaxRequestBodyBytes is <= 0 or > KestrelMaxRequestBodyBytes)
         {
             errors.Add($"Weir:MaxRequestBodyBytes must be between 1 and {KestrelMaxRequestBodyBytes} (Kestrel's limit).");

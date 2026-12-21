@@ -2,6 +2,7 @@ using System.Net;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Weir.Gateway.Data;
 using Weir.Gateway.Providers;
@@ -29,6 +30,16 @@ public sealed class WeirAppFactory(
     {
         // Not Development: that would load the developer's user-secrets, including a real connection string.
         builder.UseEnvironment("Testing");
+        // Tests own their whole route table. The shipped appsettings.json has real aliases, and configuration merges
+        // arrays by index, so its second `writer` target would leak into a test's one-target `writer`.
+        // ShippedConfigurationTests checks the shipped file instead.
+        builder.ConfigureAppConfiguration((_, config) =>
+        {
+            foreach (var json in config.Sources.OfType<JsonConfigurationSource>().ToList())
+            {
+                config.Sources.Remove(json);
+            }
+        });
         // Empty rather than null, so it also overrides a ConnectionStrings__weir environment variable.
         builder.UseSetting($"ConnectionStrings:{DataExtensions.ConnectionName}", connectionString ?? string.Empty);
         builder.UseSetting("Database:MigrationRetryDelay", "00:00:00.200");

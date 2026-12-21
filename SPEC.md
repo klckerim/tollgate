@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.4 · Owner: Kerim · Last updated: 2026-12-21
+Status: Draft v0.5 · Owner: Kerim · Last updated: 2026-12-21
 
 ---
 
@@ -176,7 +176,10 @@ Day = UTC calendar day. Table: `daily_usage(tenant_id, day, used_tokens, reserve
    ```
    1 row affected (inserted or updated) → continue. 0 rows → `429 budget_exceeded`; no upstream call is made.
    **The reservation remembers its `day`.** Settle and release always use that day, never "today" — a request reserved at 23:59:59 and finished at 00:00:01 must settle on the day it reserved.
-3. **Settle** on success: `reserved -= estimate`, `used += actual`, where actual = `usage.prompt_tokens + usage.completion_tokens` from the provider response. If `usage` is missing, use the estimate and log `usage_estimated = true`.
+3. **Settle** on success: `reserved -= estimate`, `used += actual`, where, from the provider's `usage`:
+   - actual = max(`total_tokens`, `prompt_tokens` + `completion_tokens`) when `total_tokens` is present, otherwise `prompt_tokens` + `completion_tokens`. Providers disagree on where thinking tokens go: Groq counts them in `completion_tokens` (and in `completion_tokens_details.reasoning_tokens`), Gemini's OpenAI-compatible endpoint only in `total_tokens` (smoke test 2026-12-21, `docs/pricing-sources.md`). Both bill them as output. The rule errs toward over-counting rather than under-counting.
+   - Output tokens (logged as `completion_tokens`, priced at `OutputPer1M`) = actual − `prompt_tokens`, so thinking tokens are counted and priced as output; input tokens = `prompt_tokens`.
+   - A field that is missing, not a non-negative integer, or a `usage` that isn't an object counts as missing `usage`: use the estimate and log `usage_estimated = true`.
    A 2xx whose body isn't a JSON object is settled the same way (estimate, `usage_estimated = true`) and answered with `502 upstream_invalid_response`. The provider did the work and most likely billed it, so this errs toward over-counting, and there is no fallback (it could bill twice, §5.5).
 4. **Release** when nothing was billed (all targets failed or were skipped, the deadline expired, the provider rejected the request with a client error, the client disconnected, or Weir itself failed): `reserved -= estimate`.
 
@@ -188,7 +191,16 @@ If that transaction fails, the client still gets the provider's response (the wo
 
 ### 5.5 Routing, fallback, circuit breaking
 
-Providers: primary is Groq, secondary is Google Gemini through its OpenAI-compatible endpoint — two different companies, so fallback isolates real failures. Model ids and prices are filled in at build step 4 against the providers' current documentation. Tests use fakes for both.
+Providers: primary is Groq, secondary is Google Gemini through its OpenAI-compatible endpoint — two different companies, so fallback isolates real failures. Tests use fakes for both.
+
+Aliases (v0, checked 2026-12-21 against the providers' official pages; sources, prices and the usage smoke test are in `docs/pricing-sources.md`):
+
+| Alias | Primary (Groq) | Secondary (Gemini) |
+|---|---|---|
+| `fast` | `openai/gpt-oss-20b` | `gemini-3.1-flash-lite` |
+| `writer` | `openai/gpt-oss-120b` | `gemini-helium` |
+
+All four can think; each reports its thinking tokens somewhere in `usage` (§5.4 step 3), and each accepts `reasoning_effort` to control the level, which Weir passes through untouched.
 
 Configuration (`appsettings.json`; secrets from environment variables such as `Weir__Providers__primary__ApiKey`, locally from user-secrets):
 
@@ -200,12 +212,16 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
       "secondary": { "BaseUrl": "https://generativelanguage.googleapis.com/v1beta/openai/", "ApiKey": "<from env / user-secrets>" }
     },
     "Aliases": {
-      "fast":   [ { "Provider": "primary",   "Model": "<model-id>" },
-                  { "Provider": "secondary", "Model": "<model-id>" } ],
-      "writer": [ { "Provider": "primary",   "Model": "<model-id>" } ]
+      "fast":   [ { "Provider": "primary",   "Model": "openai/gpt-oss-20b" },
+                  { "Provider": "secondary", "Model": "gemini-3.1-flash-lite" } ],
+      "writer": [ { "Provider": "primary",   "Model": "openai/gpt-oss-120b" },
+                  { "Provider": "secondary", "Model": "gemini-helium" } ]
     },
     "Pricing": [
-      { "Provider": "primary", "Model": "<model-id>", "InputPer1M": 0.00, "OutputPer1M": 0.00 }
+      { "Provider": "primary",   "Model": "openai/gpt-oss-20b",    "InputPer1M": 0.17, "OutputPer1M": 0.36 },
+      { "Provider": "primary",   "Model": "openai/gpt-oss-120b",   "InputPer1M": 0.33, "OutputPer1M": 0.71 },
+      { "Provider": "secondary", "Model": "gemini-3.1-flash-lite", "InputPer1M": 0.25, "OutputPer1M": 1.50 },
+      { "Provider": "secondary", "Model": "gemini-helium",         "InputPer1M": 1.50, "OutputPer1M": 7.50 }
     ],
     "DefaultCompletionReserve": 512,
     "EstimatorExactCountMaxChars": 262144,
@@ -225,7 +241,7 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
 - The `mock` provider and alias (MockProvider, §5.8) exist **only in `appsettings.Development.json`**, for local runs. The provider has no key, so `http` is allowed. Production configuration never contains them.
 - `IpRateLimit` and `ForwardedHeaders` are described in §5.3. Production sets `ForwardedHeaders.Enabled = true` and `KnownNetworks` explicitly (§9).
 
-`Pricing` is an array, not a dictionary keyed by model id: model ids can contain `:` or `/`, and `:` is the .NET configuration key separator. A model with no price gets `cost_usd = null` and a warning metric; the request is not failed.
+`Pricing` is an array, not a dictionary keyed by model id: model ids can contain `:` or `/`, and `:` is the .NET configuration key separator. A model with no price gets `cost_usd = null` and a warning metric; the request is not failed. Startup validation rejects a price for an unknown provider, an empty model, a negative price or a (provider, model) priced twice. `OutputPer1M` is the provider's output price *including thinking tokens*. Prices change: re-check them against `docs/pricing-sources.md` when changing a model.
 
 Decision per attempt:
 
@@ -261,7 +277,7 @@ Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_
 - One row per chat-completion request from an authenticated tenant, including rejected ones (400, 403, 404, 413, 429 `budget_exceeded`, 5xx). No row for unauthenticated requests (401), rate-limited requests (429 `rate_limited`) or `/v1/models`; those are counted in metrics only.
 - Never store prompt/completion content or any key.
 - `estimated_tokens` is the reservation estimate, recorded so the gap between estimate and actual usage can be measured (§12, §13).
-- Cost = tokens × price from `Pricing` at request time.
+- Cost = `prompt_tokens` × `InputPer1M` + output tokens × `OutputPer1M` (output tokens = actual − `prompt_tokens`, §5.4), divided by 1,000,000, with the price from `Pricing` at request time.
 - Written in the same transaction as settle/release (§5.4), **before** the response is returned. This keeps tests deterministic and the `x-weir-budget-remaining` header accurate, at the cost of one database round trip per request (v1 may move it to a background channel if measurements justify it).
 - Requests rejected before a reservation is made get a plain insert. If that insert fails, the error is logged and the response is unchanged.
 
@@ -400,6 +416,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 
 ## 12. Known limitations (v0) — copy into the README
 - **Single replica.** Rate limiter, tenant cache and startup migrations assume one instance. The gateway is a single point of failure.
+- **Thinking tokens make overrun the normal case.** Three of the four v0 models think at their default level (`gemini-3.1-flash-lite` did only at `high`); a one-line answer cost up to ~360 thinking tokens in the smoke test (§5.4, `docs/pricing-sources.md`). A request without `max_tokens` reserves `DefaultCompletionReserve`, which thinking can exceed. Clients can lower thinking with `reasoning_effort`.
 - **Budget overrun is possible, and its bound is loose.** Actual usage can exceed the estimate: no completion limit is sent upstream, so a request without `max_tokens` reserves `DefaultCompletionReserve` but can produce up to the model's maximum output; non-OpenAI tokenizers, images and tools add to the gap. The worst case per tenant is roughly (requests in flight at once) × (model's maximum output) — the RPM limit caps the arrival rate, not the overlap. `used` can go over the limit; later requests are then refused. `request_log.estimated_tokens` records the estimate so the gap can be measured (§13).
 - **Leaked reservations.** If the process dies between reserve and settle, or settlement fails, the reservation stays until the UTC day rolls over. It errs toward over-counting. A shutdown grace period ≥ 65 s (§9) keeps deploys from causing this, but doesn't cover crashes. (v2: reservation rows with a TTL.)
 - **Billed but not counted.** A timed-out or client-cancelled call is released, but the provider may still have billed it.
@@ -415,5 +432,5 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 - **Cold starts** from scale-to-zero on both the app and the database.
 
 ## 13. Open questions
-- ~~Which real providers?~~ Resolved in v0.3: primary Groq, secondary Google Gemini (OpenAI-compatible endpoint) — two companies for real failure isolation (§5.5). Model ids and prices are set in build step 4.
+- ~~Which real providers?~~ Resolved in v0.3: primary Groq, secondary Google Gemini (OpenAI-compatible endpoint) — two companies for real failure isolation (§5.5). Model ids and prices set in v0.5 (step 4.4, §5.5).
 - Should the gateway inject a completion limit when the client sends none? v0: no, reserve the default instead — injecting one would break the "change only the base URL" promise. Revisit with real usage data from `request_log.estimated_tokens` vs. actual tokens.

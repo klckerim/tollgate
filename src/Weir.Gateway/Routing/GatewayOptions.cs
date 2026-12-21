@@ -12,6 +12,12 @@ public sealed class GatewayOptions
     /// <summary>Alias → targets in fallback order.</summary>
     public Dictionary<string, List<AliasTarget>> Aliases { get; set; } = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Price per (provider, model). A list, not a dictionary keyed by model id: model ids contain <c>/</c> and may
+    /// contain <c>:</c>, the configuration key separator (SPEC §5.5). A target without a price gets no cost.
+    /// </summary>
+    public List<ModelPrice> Pricing { get; set; } = [];
+
     /// <summary>Larger request bodies get a 413 (SPEC §5.1). At most Kestrel's own limit (30,000,000 bytes).</summary>
     public long MaxRequestBodyBytes { get; set; } = 4 * 1024 * 1024;
 
@@ -31,6 +37,18 @@ public sealed class GatewayOptions
     /// a huge prompt can't cost seconds of CPU (SPEC §5.4).
     /// </summary>
     public int EstimatorExactCountMaxChars { get; set; } = 262_144;
+}
+
+/// <summary>USD per million tokens. Output covers every billed output token, thinking tokens included.</summary>
+public sealed class ModelPrice
+{
+    public string Provider { get; set; } = string.Empty;
+
+    public string Model { get; set; } = string.Empty;
+
+    public decimal InputPer1M { get; set; }
+
+    public decimal OutputPer1M { get; set; }
 }
 
 public sealed class AliasTarget
