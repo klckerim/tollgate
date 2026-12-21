@@ -23,6 +23,7 @@ Read these before working:
 - Full local check: `scripts/verify.sh full` (same as CI); `scripts/verify.sh fast` = format + build only.
 - Run locally: `dotnet run --project src/Tollgate.AppHost` (gateway + PostgreSQL + MockProvider, Aspire dashboard). Building the AppHost needs the Aspire CLI bundle in `~/.aspire`; `scripts/verify.sh` installs it on first run (~370 MB).
 - Create a tenant: `dotnet run --project src/Tollgate.Gateway -- tenants create --name <name> --daily-limit <tokens> --rpm <n> --aliases <a,b>`
+  - Also `tenants deactivate --name <name>` and `tenants list`. Uses `ConnectionStrings__tollgate` (or user-secrets with `ASPNETCORE_ENVIRONMENT=Development`); aliases must exist in `Tollgate:Aliases`. stdout carries only the new key (`KEY=$(… tenants create …)`), messages go to stderr; exit codes 0 ok, 1 failed, 2 bad arguments. The CLI never migrates: start the gateway once first.
 - Format check: `dotnet format --verify-no-changes`
 - Add a migration: `dotnet tool restore` once, then `dotnet ef migrations add <Name> --project src/Tollgate.Gateway --output-dir Data/Migrations`. `Migrations_are_up_to_date_with_the_model` fails if the model changes without one.
 

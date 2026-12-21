@@ -1,7 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-21 — SPEC review (→ v0.3), v0 plan, step 1 (scaffold), steps 2.1 (schema), 2.2 (startup migrations, readiness, AppHost) and 2.3 (API keys) done. CI with the Aspire bundle: ~13 s on a cache miss, ~3 s from cache. Branch: `feat/v0`, pushed.
+2026-12-21 — SPEC review (→ v0.3), v0 plan, step 1 (scaffold), step 2 (data: schema, startup migrations, readiness, AppHost, API keys, tenants CLI) done. CI with the Aspire bundle: ~13 s on a cache miss, ~3 s from cache. Branch: `feat/v0`, pushed.
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -14,6 +14,7 @@
 - Step 2.1 — schema `d97970d`: `Tenant`, `DailyUsage`, `RequestLog`, `TollgateDbContext` (snake_case names so SPEC §5.4 SQL runs verbatim), check constraints (positive limits, non-negative counters, 32-byte key hash), `Restrict` FKs, `InitialSchema` migration, design-time factory, `dotnet-ef` local tool. Tests: `PostgresFixture` (one container per run, one database per test, pooling off), model/migration drift check (mutation-checked), column names, round trip, unique and check constraints — 12/12 green.
 - Step 2.2 — `builder.AddData()`: Aspire Npgsql EF client (`ConnectionStrings:tollgate`, EF retries off), fail fast without a connection string, `DatabaseMigrationService` migrates in the background and retries every `Database:MigrationRetryDelay` (5 s), `/health/ready` = all checks (DB + migrations). `TollgateAppFactory` for in-memory hosting (environment `Testing`, so no user-secrets). AppHost (Aspire 17.0.2): PostgreSQL 17 with a data volume + gateway, waits for the DB, readiness health check. Checked by hand: AppHost run → gateway `/health/ready` 200, `InitialSchema` applied. 16/16 tests green.
 - Step 2.3 — `Auth/ApiKeys`: `Generate()` (`tg_` + 32 URL-safe base64 chars from 24 CSPRNG bytes), `Hash()` (SHA-256 of the whole key, UTF-8), 8-char display prefix. `NewApiKey` leaves the key out of `ToString()` and JSON. Unit tests incl. a known-answer SHA-256 vector; redaction test mutation-checked. Security review: no blocking issues. 22/22 tests green.
+- Step 2.4 — `Cli/TenantsCli`: `tenants create|deactivate|list`, dispatched from `Program.cs` when the first argument is `tenants`. Same configuration sources as the gateway; all argument and alias validation before connecting; refuses to run with pending migrations; one-line errors for unreachable DB, auth failure, bad connection string, Ctrl+C. Insert runs with `CancellationToken.None` so a cancelled create can't leave a tenant whose key was never shown. Hand-written `FakeTimeProvider` (fixed clock; extend in 3.1). Code + security review applied. Manual `dotnet run -- tenants …` smoke test against real PostgreSQL. 49/49 tests green.
 - Step 1 verification: `scripts/verify.sh full` → format clean, build 0 warnings, 2/2 tests green — locally and in CI (run 50706728500 on `265157e`, success). AC 17 met for pushes; the PR trigger is exercised once a PR is opened.
 
 ## Decisions and gotchas from step 1
@@ -40,7 +41,7 @@
 - Nothing.
 
 ## Next step
-- Step 2.4: `tenants create|deactivate|list` CLI (SPEC §5.2). Print the key with `Console.Out` only, never through the logger; persist `Hash` + `DisplayPrefix`.
+- Step 3.1: auth handler, OpenAI-shaped 401, tenant cache (positive + bounded negative), extend `FakeTimeProvider` with `Advance` (AC 1).
 - For step 3.1 (from the 2.3 security review): look tenants up with `WHERE key_hash = @hash` on the unique index, never compare keys in application code. Rejecting bearer values that don't match `^tg_[A-Za-z0-9_-]{32}$` before hashing is optional hardening.
 
 ## v0 plan (each sub-step: green build, green tests, one commit)

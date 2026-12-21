@@ -1,6 +1,12 @@
+using Tollgate.Gateway.Cli;
 using Tollgate.Gateway.Data;
 using Tollgate.Gateway.Endpoints;
 using Tollgate.ServiceDefaults;
+
+if (TenantsCli.IsInvocation(args))
+{
+    return await TenantsCli.RunFromCommandLineAsync(args);
+}
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -11,4 +17,5 @@ var app = builder.Build();
 
 app.MapHealthEndpoints();
 
-app.Run();
+await app.RunAsync();
+return 0;
