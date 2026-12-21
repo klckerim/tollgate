@@ -83,6 +83,58 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         Assert.Equal(estimate, row.PromptTokens + row.CompletionTokens);
     }
 
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("<html><body>502 Bad Gateway</body></html>")]
+    [InlineData("""[{"usage":{"prompt_tokens":1,"completion_tokens":1}}]""")]
+    [InlineData("""{"id":"chatcmpl-1","choices":[""")]
+    [InlineData(" \n ")]
+    [InlineData("")]
+    public async Task Success_status_with_a_body_that_is_not_a_json_object_returns_502_upstream_invalid_response_and_settles_the_estimate(
+        string body)
+    {
+        var primary = new FakeProvider().RespondWith(HttpStatusCode.OK, body);
+        var secondary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);
+        await using var gateway = await StartAsync(primary, secondary: secondary);
+        var estimate = gateway.Estimate(RequestBody);
+
+        using var response = await gateway.PostAsync();
+
+        await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadGateway, "api_error", "upstream_invalid_response");
+        // Weir's own error, not a provider response: no x-weir-* headers (SPEC §5.1).
+        Assert.DoesNotContain(response.Headers, header => header.Key.StartsWith("x-weir-", StringComparison.OrdinalIgnoreCase));
+        Assert.Single(primary.Requests);
+        Assert.Empty(secondary.Requests); // "fast" has a secondary, but the provider already did the work
+        Assert.Equal((estimate, 0), await gateway.UsageAsync());
+
+        var row = Assert.Single(await gateway.LogRowsAsync());
+        Assert.Equal(502, row.StatusCode);
+        Assert.Equal("upstream_invalid_response", row.ErrorCode);
+        Assert.Equal("primary", row.Provider);
+        Assert.True(row.UsageEstimated);
+        Assert.Equal(estimate, row.PromptTokens + row.CompletionTokens);
+        Assert.Equal(estimate, row.EstimatedTokens);
+        Assert.Equal((row.PromptTokens!.Value * 1m + row.CompletionTokens!.Value * 2m) / 1_000_000m, row.CostUsd);
+        Assert.Equal(1, row.Attempts);
+    }
+
+    [Fact]
+    public async Task Response_with_a_duplicate_key_is_returned_and_settles_the_estimate()
+    {
+        // Still an answer, but which "usage" counts is ambiguous: neither does, the estimate is settled.
+        const string Body = """{"id":"chatcmpl-1","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1},"usage":{"prompt_tokens":1,"completion_tokens":1}}""";
+        var primary = new FakeProvider().RespondWith(HttpStatusCode.OK, Body);
+        await using var gateway = await StartAsync(primary);
+        var estimate = gateway.Estimate(RequestBody);
+
+        using var response = await gateway.PostAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(Body, await response.Content.ReadAsStringAsync(CancellationToken));
+        Assert.Equal((estimate, 0), await gateway.UsageAsync());
+        Assert.True(Assert.Single(await gateway.LogRowsAsync()).UsageEstimated);
+    }
+
     [Fact]
     public async Task Exhausted_budget_returns_429_budget_exceeded_without_calling_the_provider()
     {
@@ -354,7 +406,10 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
     }
 
     private async Task<Gateway> StartAsync(
-        FakeProvider primary, long dailyLimit = Limit, Dictionary<string, string?>? settings = null)
+        FakeProvider primary,
+        long dailyLimit = Limit,
+        Dictionary<string, string?>? settings = null,
+        FakeProvider? secondary = null)
     {
         var connectionString = await postgres.CreateMigratedDatabaseAsync(CancellationToken);
         var key = await TestTenants.CreateAsync(
@@ -369,7 +424,7 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
             connectionString,
             settings ?? Settings(),
             new FakeTimeProvider(Now),
-            new Dictionary<string, FakeProvider> { ["primary"] = primary, ["secondary"] = new FakeProvider() });
+            new Dictionary<string, FakeProvider> { ["primary"] = primary, ["secondary"] = secondary ?? new FakeProvider() });
         return new Gateway(app, AuthenticationTests.ClientWithKey(app, key), connectionString, tenantId);
     }
 

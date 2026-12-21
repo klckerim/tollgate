@@ -55,12 +55,38 @@ public sealed class ProviderUsageTests
     [InlineData("""{"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":"40"}}""")]
     [InlineData("""{"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":null}}""")]
     [InlineData("""{"usage":{"prompt_tokens":1,"completion_tokens":1},"usage":{"prompt_tokens":1000,"completion_tokens":1}}""")]
-    [InlineData("""[{"usage":{"prompt_tokens":10,"completion_tokens":5}}]""")]
-    [InlineData("not json")]
-    [InlineData("")]
-    public void Missing_or_invalid_usage_is_null(string body)
+    [InlineData("""{"usage":{"prompt_tokens":1,"prompt_tokens":1000,"completion_tokens":1}}""")]
+    [InlineData("""{"choices":[{"a":1,"a":2}],"usage":{"prompt_tokens":10,"completion_tokens":5}}""")]
+    public void Missing_or_invalid_usage_in_a_json_object_is_null(string body)
     {
-        Assert.Null(Read(body));
+        Assert.True(ProviderUsage.TryRead(Encoding.UTF8.GetBytes(body), out var usage));
+        Assert.Null(usage);
+    }
+
+    [Theory]
+    [InlineData("""[{"usage":{"prompt_tokens":10,"completion_tokens":5}}]""")]
+    [InlineData("\"ok\"")]
+    [InlineData("42")]
+    [InlineData("null")]
+    [InlineData("not json")]
+    [InlineData("""{"usage":{"prompt_tokens":10,"completion_tokens":5}""")]
+    [InlineData("""{"choices":[]} trailing""")]
+    [InlineData("<html>Bad gateway</html>")]
+    [InlineData("   ")]
+    [InlineData("")]
+    public void Body_that_is_not_a_json_object_is_refused(string body)
+    {
+        Assert.False(ProviderUsage.TryRead(Encoding.UTF8.GetBytes(body), out var usage));
+        Assert.Null(usage);
+    }
+
+    [Fact]
+    public void Leading_utf8_bom_is_allowed()
+    {
+        var body = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes("""{"usage":{"prompt_tokens":10,"completion_tokens":5}}""")).ToArray();
+
+        Assert.True(ProviderUsage.TryRead(body, out var usage));
+        Assert.Equal(new BilledTokens(10, 5), usage);
     }
 
     [Fact]
@@ -72,5 +98,9 @@ public sealed class ProviderUsageTests
         Assert.Equal(long.MaxValue, billed!.Value.Total);
     }
 
-    private static BilledTokens? Read(string body) => ProviderUsage.Read(Encoding.UTF8.GetBytes(body));
+    private static BilledTokens? Read(string body)
+    {
+        Assert.True(ProviderUsage.TryRead(Encoding.UTF8.GetBytes(body), out var usage));
+        return usage;
+    }
 }

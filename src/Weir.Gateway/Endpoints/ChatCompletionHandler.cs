@@ -44,6 +44,10 @@ public sealed partial class ChatCompletionHandler(
         StatusCodes.Status502BadGateway, "api_error", "upstream_unavailable",
         "The upstream provider could not complete the request.");
 
+    private static readonly ApiError UpstreamInvalidResponse = new(
+        StatusCodes.Status502BadGateway, "api_error", "upstream_invalid_response",
+        "The upstream provider returned an invalid response.");
+
     private static readonly ApiError BudgetStoreUnavailable = new(
         StatusCodes.Status503ServiceUnavailable, "api_error", "service_unavailable",
         "The service is temporarily unavailable. Try again later.");
@@ -175,8 +179,21 @@ public sealed partial class ChatCompletionHandler(
 
             if (upstream.StatusCode is >= 200 and < 300)
             {
-                var reported = ProviderUsage.Read(upstream.Body);
-                var billed = reported ?? new BilledTokens(estimate.PromptTokens, estimate.CompletionTokens);
+                var estimated = new BilledTokens(estimate.PromptTokens, estimate.CompletionTokens);
+                if (!ProviderUsage.TryRead(upstream.Body, out var reported))
+                {
+                    // The provider did the work, so the estimate is settled; no fallback, it would bill again (SPEC §5.1).
+                    // The body is neither returned nor logged.
+                    LogUpstreamInvalidResponse(logger, target.Provider, upstream.StatusCode);
+                    var invalid = Log(
+                        call, UpstreamInvalidResponse.StatusCode, UpstreamInvalidResponse.Code, estimated,
+                        usageEstimated: true, prices.CostUsd(target, estimated));
+                    finished = true;
+                    await SettleAsync(reservation, estimated.Total, invalid);
+                    return UpstreamInvalidResponse.ToResult();
+                }
+
+                var billed = reported ?? estimated;
                 var log = Log(
                     call, upstream.StatusCode, errorCode: null, billed, usageEstimated: reported is null,
                     prices.CostUsd(target, billed));
@@ -325,6 +342,9 @@ public sealed partial class ChatCompletionHandler(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Upstream {Provider} answered {StatusCode}")]
     private static partial void LogUpstreamStatus(ILogger logger, string provider, int statusCode);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Upstream {Provider} answered {StatusCode} with a body that isn't a JSON object")]
+    private static partial void LogUpstreamInvalidResponse(ILogger logger, string provider, int statusCode);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Could not reserve budget; answering 503")]
     private static partial void LogReserveFailed(ILogger logger, Exception exception);
