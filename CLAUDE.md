@@ -31,7 +31,7 @@ Read these before working:
   - `Microsoft.Extensions.Http.Resilience`
   - `Microsoft.ML.Tokenizers`, `Microsoft.ML.Tokenizers.Data.O200kBase`
   - `OpenTelemetry.*`, `Azure.Monitor.OpenTelemetry.AspNetCore`
-  - Tests: xUnit v3, `Microsoft.NET.Test.Sdk`, `Microsoft.AspNetCore.Mvc.Testing`, `Testcontainers.PostgreSql`
+  - Tests: xUnit v3, `xunit.runner.visualstudio`, `Microsoft.NET.Test.Sdk`, `Microsoft.AspNetCore.Mvc.Testing`, `Testcontainers.PostgreSql`
 - Ask before adding anything else. In particular: no FluentAssertions (commercial license since v8; use xUnit `Assert`), no mocking library (fakes are hand-written), no MediatR, no Newtonsoft.Json.
 
 ## Code rules
@@ -40,6 +40,7 @@ Read these before working:
 - Nullable enabled, `TreatWarningsAsErrors`, file-scoped namespaces, records for DTOs.
 - EF Core for schema, migrations and simple queries. Budget reserve / settle / release are explicit SQL (SPEC §5.4).
 - Pass `CancellationToken` through every async call; respect `HttpContext.RequestAborted`.
+  - Exception: settle, release and the usage-log write use `CancellationToken.None` with their own short timeout — they must complete even if the client disconnects (SPEC §5.4).
 - Use `TimeProvider` for all time, so day boundaries are testable.
 - All timeouts and circuit-breaker settings come from configuration (SPEC §5.5).
 - Errors returned to clients use the OpenAI error shape (SPEC §5.1).

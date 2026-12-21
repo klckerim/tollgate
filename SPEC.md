@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.2 · Owner: Kerim · Last updated: 2026-12-21
+Status: Draft v0.3 · Owner: Kerim · Last updated: 2026-12-21
 
 ---
 
@@ -25,7 +25,7 @@ For each request, in this order:
 2. **Rate-limit** the tenant (requests per minute).
 3. **Validate** the request and **resolve** the model alias to an ordered list of provider targets. Invalid requests are rejected here, before any tokens are reserved.
 4. **Reserve** an estimated number of tokens against the tenant's daily budget; refuse if that would exceed it.
-5. **Attempt** the targets in order; on 429 / 5xx / timeout, fall back to the next one.
+5. **Attempt** the targets in order; on 429 / 5xx / timeout (full rules in §5.5), fall back to the next one.
 6. **Settle** the budget with the actual usage reported by the provider (or **release** the reservation if nothing was billed), and write the usage log — in one transaction.
 7. **Respond** with the provider's body plus `x-tollgate-*` headers.
 
@@ -41,7 +41,7 @@ The honest answer, because an interviewer will ask:
 
 ## 4. Scope
 
-### v0 — "it runs in production" (target: 2–3 working days)
+### v0 — "it runs in production" (target: 5–7 working days)
 
 In:
 - `POST /v1/chat/completions` (OpenAI-compatible, **non-streaming**)
@@ -78,21 +78,23 @@ Explicitly out:
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/v1/chat/completions` | OpenAI request/response shape. `model` must be an alias allowed for the tenant. |
-| GET | `/v1/models` | OpenAI list shape: `{"object":"list","data":[{"id":"fast","object":"model","owned_by":"tollgate"}]}` — only the tenant's allowed aliases. |
+| GET | `/v1/models` | OpenAI list shape: `{"object":"list","data":[{"id":"fast","object":"model","owned_by":"tollgate"}]}` — only the tenant's allowed aliases that exist in configuration. Counts against the tenant's RPM; writes no `request_log` row. |
 | GET | `/health/live` | Process is up. Used as the Container Apps liveness probe. |
 | GET | `/health/ready` | Database reachable. Used as the readiness probe. |
 
 Health endpoints are mapped in **all** environments (the Aspire ServiceDefaults template maps its own only in Development).
 
 Request handling:
+- A body larger than `MaxRequestBodyBytes` (config, default 4 MiB) → 413.
 - Parse the body with `System.Text.Json` (`JsonNode`) and keep unknown fields untouched.
 - Per attempt, replace `model` (the alias) with the target's real model id.
 - Completion budget for the estimate = `max_completion_tokens` ?? `max_tokens` ?? `DefaultCompletionReserve` (config, default 512). v0 does **not** inject a limit into the upstream request (see §13).
 - `stream: true` → 400.
 
 Response:
-- Return the provider's JSON body unchanged, with the provider's status code.
-- Add headers: `x-tollgate-provider`, `x-tollgate-model`, `x-tollgate-attempts`, `x-tollgate-budget-remaining` (= limit − used − reserved after settlement).
+- Return the provider's JSON body unchanged, with the provider's status code. Provider response headers are an allow-list: `Content-Type`, plus `Retry-After` on a passed-through 4xx.
+- On every response that came from a provider (2xx or a passed-through 4xx), add `x-tollgate-provider`, `x-tollgate-model`, `x-tollgate-attempts`. On 2xx only, add `x-tollgate-budget-remaining` = max(0, limit − used − reserved) after settlement. Under concurrent load it is a snapshot, not an exact figure.
+- `attempts` (header and log) = the number of upstream calls actually made; targets skipped because their circuit is open don't count. `fallback_used` = the response came from a target other than the first in the alias's list, including when the first was skipped.
 
 Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code": "..."}}`:
 
@@ -103,60 +105,75 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 | 401 | `authentication_error` | `invalid_api_key` | Missing, unknown or inactive key |
 | 403 | `permission_error` | `model_not_allowed` | Alias exists but is not allowed for this tenant |
 | 404 | `not_found_error` | `model_not_found` | Unknown alias |
+| 413 | `invalid_request_error` | `payload_too_large` | Body larger than `MaxRequestBodyBytes`. Only for the body size; an estimate over the daily limit stays 400. |
 | 429 | `rate_limit_error` | `rate_limited` | Tenant RPM exceeded (with `Retry-After`) |
 | 429 | `rate_limit_error` | `budget_exceeded` | Daily token budget would be exceeded (with `Retry-After` until next UTC midnight) |
-| 502 | `api_error` | `upstream_unavailable` | All targets failed, were skipped, or the overall deadline expired |
-| provider's 4xx | passed through | passed through | The request itself is invalid (§5.5); no fallback |
+| 500 | `api_error` | `internal_error` | Unhandled error inside Tollgate; any reservation is released |
+| 502 | `api_error` | `upstream_unavailable` | All attempted targets failed (including a mix of failed and circuit-skipped targets), or the overall deadline expired |
+| 502 | `api_error` | `upstream_invalid_response` | A provider returned 2xx with a body that isn't a JSON object. No fallback; the estimate is settled (§5.4) |
+| 503 | `api_error` | `upstream_circuit_open` | Every target was skipped because its circuit is open; no upstream call was made (with `Retry-After` = `CircuitBreaker.BreakSeconds`, an upper bound) |
+| 503 | `api_error` | `service_unavailable` | Database unreachable during authentication or reservation. Fails closed: nothing goes upstream unmetered |
+| provider's 4xx | passed through | passed through | The request itself is invalid (§5.5); no fallback. A body that isn't JSON is wrapped in the OpenAI shape with `type` = `invalid_request_error`, `code` = `upstream_client_error`. |
 
 ### 5.2 Tenants and keys
-- Key format: `tg_` + 32 random URL-safe characters from a cryptographic RNG. Shown once at creation.
-- Stored: SHA-256 hash + first 8 characters for display. Lookup by hash. A fast hash is enough because keys are high-entropy random strings; slow hashes (bcrypt, Argon2) exist for low-entropy passwords.
+- Key format: `tg_` + 32 URL-safe base64 characters (24 bytes from a cryptographic RNG). Shown once at creation.
+- Stored: SHA-256 hash + the key's first 8 characters for display (`tg_` + 5 random characters). Lookup by hash. A fast hash is enough because keys are high-entropy random strings; slow hashes (bcrypt, Argon2) exist for low-entropy passwords.
 - Tenant fields: `name`, `daily_token_limit`, `rpm_limit`, `allowed_aliases`, `is_active`.
-- v0: tenants are created with a CLI command in the gateway project, e.g. `dotnet run --project src/Tollgate.Gateway -- tenants create --name demo --daily-limit 200000 --rpm 60 --aliases fast`. It uses the configured connection string and prints the key once. No admin API.
-- Valid tenant lookups are cached in memory for 60 s, so a revoked key can keep working for up to 60 s.
+- v0: tenants are managed with CLI commands in the gateway project, e.g. `dotnet run --project src/Tollgate.Gateway -- tenants create --name demo --daily-limit 200000 --rpm 60 --aliases fast`, plus `tenants deactivate --name <name>` and `tenants list`. They use the configured connection string. No admin API.
+  - `create` validates the aliases against configuration and prints the key once, to standard output only — never through the logger.
+  - The CLI does not run migrations; against a database without the schema it fails with a clear error.
+- Valid tenant lookups are cached in memory for 60 s, so a deactivated key can keep working for up to 60 s.
+- Unknown keys are cached negatively in a **separate**, size-limited `MemoryCache` (`SizeLimit`, default 10,000 entries) with a short TTL (default 10 s), keyed by the key's hash, never the key itself. It is separate so a flood of bad keys can't evict valid tenants. Beyond the size limit, lookups go to the database. An unbounded negative cache would be a memory DoS vector (§12). Both limits come from configuration.
+- Database unreachable on a cache miss → `503 service_unavailable`, not 401.
 
 ### 5.3 Rate limiting
-- ASP.NET Core rate limiter: token bucket partitioned by tenant id, sized from `rpm_limit`. Middleware order: authentication → rate limiter.
-- Rejections return the OpenAI error body and `Retry-After`.
+- ASP.NET Core rate limiter: token bucket partitioned by tenant id, sized from `rpm_limit`. Middleware order: authentication → rate limiter. Applies to `/v1/*` (chat completions and models).
+- Rejections return the OpenAI error body and `Retry-After`. They are counted in metrics only, with no `request_log` row: writing every rejected request to the database would defeat the point of the limiter.
 - In-memory, so correct only with a single replica (v0 runs with max replicas = 1).
+- A limiter partition keeps the `rpm_limit` it was created with; a changed limit applies after a restart.
 
 ### 5.4 Daily token budget — the core
 
 Day = UTC calendar day. Table: `daily_usage(tenant_id, day, used_tokens, reserved_tokens)`, primary key `(tenant_id, day)`.
 
 1. **Estimate** = prompt tokens (local tokenizer, `o200k_base`, text content of all messages) + completion budget (§5.1). Non-text parts (images) and tool definitions are not estimated in v0; settlement corrects the total.
-   If the estimate alone exceeds `daily_token_limit` → `400 invalid_request` (the request can never fit; a 429 with `Retry-After` would be misleading).
-2. **Ensure today's row:** `INSERT … ON CONFLICT DO NOTHING`.
-3. **Reserve** — a single statement:
+   If the estimate alone exceeds `daily_token_limit` → `400 invalid_request` (the request can never fit; a 429 with `Retry-After` would be misleading). This pre-check uses the cached tenant; the reserve statement checks the limit again and doesn't rely on it.
+2. **Reserve** — a single statement that creates today's row if needed and reserves in the same step. Each path does its own limit check: the `INSERT` path through `SELECT … WHERE`, the conflict path through `DO UPDATE … WHERE`.
    ```sql
-   UPDATE daily_usage u
-   SET    reserved_tokens = u.reserved_tokens + @estimate
+   INSERT INTO daily_usage AS u (tenant_id, day, used_tokens, reserved_tokens)
+   SELECT t.id, @day, 0, @estimate
    FROM   tenants t
-   WHERE  t.id = u.tenant_id
-     AND  u.tenant_id = @tenantId
-     AND  u.day = @day
-     AND  u.used_tokens + u.reserved_tokens + @estimate <= t.daily_token_limit;
+   WHERE  t.id = @tenantId
+     AND  @estimate <= t.daily_token_limit
+   ON CONFLICT (tenant_id, day) DO UPDATE
+   SET    reserved_tokens = u.reserved_tokens + EXCLUDED.reserved_tokens
+   WHERE  u.used_tokens + u.reserved_tokens + EXCLUDED.reserved_tokens
+          <= (SELECT t.daily_token_limit FROM tenants t WHERE t.id = u.tenant_id);
    ```
-   1 row affected → continue. 0 rows → `429 budget_exceeded`; no upstream call is made.
+   1 row affected (inserted or updated) → continue. 0 rows → `429 budget_exceeded`; no upstream call is made.
    **The reservation remembers its `day`.** Settle and release always use that day, never "today" — a request reserved at 23:59:59 and finished at 00:00:01 must settle on the day it reserved.
-4. **Settle** on success: `reserved -= estimate`, `used += actual`, where actual = `usage.prompt_tokens + usage.completion_tokens` from the provider response. If `usage` is missing, use the estimate and log `usage_estimated = true`.
-5. **Release** when nothing was billed (all targets failed, the deadline expired, or the provider rejected the request with a client error): `reserved -= estimate`.
+3. **Settle** on success: `reserved -= estimate`, `used += actual`, where actual = `usage.prompt_tokens + usage.completion_tokens` from the provider response. If `usage` is missing, use the estimate and log `usage_estimated = true`.
+   A 2xx whose body isn't a JSON object is settled the same way (estimate, `usage_estimated = true`) and answered with `502 upstream_invalid_response`. The provider did the work and most likely billed it, so this errs toward over-counting, and there is no fallback (it could bill twice, §5.5).
+4. **Release** when nothing was billed (all targets failed or were skipped, the deadline expired, the provider rejected the request with a client error, the client disconnected, or Tollgate itself failed): `reserved -= estimate`.
 
-Settle/release and the usage-log insert run in **one transaction**, so the budget and the log can't disagree.
+Settle/release and the usage-log insert run in **one transaction**, so the budget and the log can't disagree. It is sent as one database round trip (e.g. one Npgsql batch); the settle `UPDATE … RETURNING used_tokens, reserved_tokens` yields `x-tollgate-budget-remaining` without another query.
+Settle, release and the usage-log write use `CancellationToken.None` with their own short timeout: they must complete even if the client has disconnected.
 If that transaction fails, the client still gets the provider's response (the work is done); the error is logged and counted (`tollgate.settle.failures`), and the reservation stays in place. Failing toward over-counting is the safe direction.
 
-**Why this is safe under concurrency:** with PostgreSQL's default READ COMMITTED isolation, a second `UPDATE` on the same row waits for the first transaction to finish, then re-evaluates its `WHERE` clause against the new row version. Two requests therefore cannot both pass the check on stale values. **This must be proven by a test** (§7, criterion 8), not assumed.
+**Why this is safe under concurrency:** with PostgreSQL's default READ COMMITTED isolation, requests for the same `(tenant_id, day)` serialize on that row. If the row exists, a second statement waits for the first transaction's row lock, then evaluates the `DO UPDATE … WHERE` against the latest committed row version. If the row doesn't exist yet, one `INSERT` wins; the other hits the conflict and takes the `DO UPDATE` path against the winner's row. Two requests therefore cannot both pass the check on stale values. **This must be proven by tests** (§7, criterion 8, including the race for the day's first row), not assumed.
 
 ### 5.5 Routing, fallback, circuit breaking
 
-Configuration (`appsettings.json`; secrets from environment variables such as `Tollgate__Providers__primary__ApiKey`):
+Providers: primary is Groq, secondary is Google Gemini through its OpenAI-compatible endpoint — two different companies, so fallback isolates real failures. Model ids and prices are filled in at build step 4 against the providers' current documentation. Tests use fakes for both.
+
+Configuration (`appsettings.json`; secrets from environment variables such as `Tollgate__Providers__primary__ApiKey`, locally from user-secrets):
 
 ```json
 {
   "Tollgate": {
     "Providers": {
-      "primary":   { "BaseUrl": "https://<provider-a>/v1", "ApiKey": "<from env>" },
-      "secondary": { "BaseUrl": "https://<provider-b>/v1", "ApiKey": "<from env>" },
+      "primary":   { "BaseUrl": "https://api.groq.com/openai/v1", "ApiKey": "<from env / user-secrets>" },
+      "secondary": { "BaseUrl": "https://generativelanguage.googleapis.com/v1beta/openai/", "ApiKey": "<from env / user-secrets>" },
       "mock":      { "BaseUrl": "http://mockprovider/v1" }
     },
     "Aliases": {
@@ -168,6 +185,8 @@ Configuration (`appsettings.json`; secrets from environment variables such as `T
       { "Provider": "primary", "Model": "<model-id>", "InputPer1M": 0.00, "OutputPer1M": 0.00 }
     ],
     "DefaultCompletionReserve": 512,
+    "MaxRequestBodyBytes": 4194304,
+    "TenantCache": { "TtlSeconds": 60, "NegativeTtlSeconds": 10, "NegativeSizeLimit": 10000 },
     "Timeouts": { "AttemptSeconds": 30, "OverallSeconds": 60 },
     "CircuitBreaker": { "FailureRatio": 0.5, "SamplingSeconds": 30, "MinimumThroughput": 5, "BreakSeconds": 30 }
   }
@@ -178,29 +197,41 @@ Configuration (`appsettings.json`; secrets from environment variables such as `T
 
 Decision per attempt:
 
-| Upstream outcome | Action |
-|---|---|
-| 2xx | Return to client, settle |
-| 429, 408, 5xx | Next target |
-| Timeout / connection error | Next target. Risk: the provider may still bill the timed-out call. Accepted, documented. |
-| 401, 403, 404 | Next target, log `provider_config_error`. The client sent an alias, so a wrong key or unknown model id is our configuration's fault, not the client's. |
-| Circuit open | Skip the target without calling it |
-| Any other 4xx (400, 413, 422, …) | Return to client, **no fallback** (the request is invalid everywhere), release |
+| Upstream outcome | Action | Breaker failure? |
+|---|---|---|
+| 2xx, body is a JSON object | Return to client, settle | no |
+| 2xx, body isn't a JSON object | `502 upstream_invalid_response`, **no fallback**, settle with the estimate (§5.4). The provider most likely billed; another attempt could bill twice. | no |
+| 429, 408, 5xx | Next target | yes |
+| Timeout / connection error | Next target. Risk: the provider may still bill the timed-out call. Accepted, documented. | yes |
+| 401, 403 | Next target, log `provider_config_error`. The client sent an alias, so a wrong key is our configuration's fault, not the client's. | yes |
+| 404 | Next target, log `provider_config_error` (most likely a wrong model id in our configuration). | no |
+| 3xx | Redirects are not followed. Next target, log `provider_config_error` (most likely a wrong `BaseUrl`). | no |
+| Circuit open | Skip the target without calling it. If every target is skipped → `503 upstream_circuit_open`, release. | — |
+| Any other 4xx (400, 413, 422, …) | Return to client, **no fallback**, release. | no |
+
+**Why 401/403 count toward the breaker and 404 doesn't.** The breaker is per provider. 401 and 403 are provider-wide — a wrong, expired or unauthorized key. If they didn't count, a broken primary key would make every request try the primary first, fail, then fall back: a wasted attempt and added latency on every request, with the breaker never opening. 404 is usually model-specific — a wrong model id in one alias. Counting it would let one bad model id blackhole the healthy models on the same provider. So a 404 falls back and is logged and counted as `provider_config_error`; a persistent 404 costs only that alias one extra attempt and stays visible in metrics. Because of `MinimumThroughput` and `FailureRatio`, a single 401/403 doesn't open the breaker. A breaker per (provider, model) would handle 404 too, but it changes the per-provider design and isn't worth it in v0.
+
+**Why other 4xx don't fall back.** They are assumed to be the request's fault. That isn't always true across providers — one may reject a parameter another accepts, or have a smaller context window — but falling back would risk a second billed call for a request that is most likely invalid everywhere. Listed as a limitation in §12.
 
 - **No same-provider retries in v0.** Retrying an LLM call can bill twice; falling back to the next target is the only retry.
-- Each provider has its own named `HttpClient` (`HttpClient.Timeout` disabled) with a resilience pipeline: circuit breaker wrapping a per-attempt timeout, so timeouts count as failures. The breaker counts 408, 429, 5xx, timeouts and connection errors.
+- Each provider has its own named `HttpClient` (`HttpClient.Timeout` disabled, redirects not followed, automatic response decompression so `usage` can be parsed) with a resilience pipeline: circuit breaker wrapping a per-attempt timeout, so timeouts count as failures. The breaker counts what the table above marks.
+- The Aspire ServiceDefaults template adds a standard resilience handler (which retries) to every `HttpClient`. Tollgate removes it; provider clients carry only their own pipeline.
+- `BaseUrl` is normalized to end with `/`, and requests use the relative path `chat/completions`, so both `…/openai/v1` and `…/v1beta/openai/` resolve correctly.
 - An overall deadline (default 60 s) covers all attempts. When it expires → 502, release.
 - All timeouts and breaker settings come from configuration; tests use small values.
-- Upstream headers are an allow-list. The client's `Authorization` header is never forwarded (ADR-0001).
-- If the client disconnects, the upstream call is cancelled and the reservation released.
+- Upstream request headers are an allow-list: `Content-Type: application/json`, `Accept: application/json`, `User-Agent: Tollgate/<version>`, `Authorization: Bearer <provider key>` (only when the provider has a key), and W3C trace context (`traceparent`, `tracestate`) added by HttpClient instrumentation. The client's `Authorization` header and all other client headers are never forwarded (ADR-0001).
+- Upstream error response bodies are never logged; they can echo request content.
+- If the client disconnects, the upstream call is cancelled and the reservation released (with `CancellationToken.None`, §5.4).
 
 ### 5.6 Usage log
-Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_code, prompt_tokens, completion_tokens, usage_estimated, cost_usd (numeric, nullable), latency_ms, attempts, fallback_used, created_at`.
+Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_code, prompt_tokens, completion_tokens, estimated_tokens, usage_estimated, cost_usd (numeric, nullable), latency_ms, attempts, fallback_used, created_at`.
 
-- One row per request from an authenticated tenant, including rejected ones (403, 404, 429, 502). Unauthenticated requests (401) produce a metric only.
+- One row per chat-completion request from an authenticated tenant, including rejected ones (400, 403, 404, 413, 429 `budget_exceeded`, 5xx). No row for unauthenticated requests (401), rate-limited requests (429 `rate_limited`) or `/v1/models`; those are counted in metrics only.
 - Never store prompt/completion content or any key.
+- `estimated_tokens` is the reservation estimate, recorded so the gap between estimate and actual usage can be measured (§12, §13).
 - Cost = tokens × price from `Pricing` at request time.
 - Written in the same transaction as settle/release (§5.4), **before** the response is returned. This keeps tests deterministic and the `x-tollgate-budget-remaining` header accurate, at the cost of one database round trip per request (v1 may move it to a background channel if measurements justify it).
+- Requests rejected before a reservation is made get a plain insert. If that insert fails, the error is logged and the response is unchanged.
 
 ### 5.7 Observability
 - OpenTelemetry traces (ASP.NET Core, HttpClient, Npgsql), metrics and logs via Aspire ServiceDefaults.
@@ -211,6 +242,7 @@ Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_
   - `tollgate.fallbacks` (counter: alias, from_provider, reason)
   - `tollgate.upstream.duration` (histogram: provider, model)
   - `tollgate.settle.failures` (counter)
+- `tollgate.requests` also counts requests that get no log row (401, `rate_limited`).
 - Where they fit, follow the OpenTelemetry GenAI semantic conventions (e.g. `gen_ai.client.token.usage`). Check their current status before naming metrics.
 - Local: Aspire dashboard. Production: Azure Monitor / Application Insights — watch the free ingestion allowance.
 
@@ -221,7 +253,7 @@ A small ASP.NET Core app exposing an OpenAI-compatible `/v1/chat/completions`.
 - Used for local runs and k6 in v0, and deployed for the demo chaos button in v1. **Not** used by integration tests (they use in-process fakes, see CLAUDE.md).
 
 ## 6. Non-functional requirements
-- Gateway overhead (excluding upstream time): p95 < 30 ms — measured, not assumed. Requires the database in the same region as the app (§9).
+- Gateway overhead (excluding upstream time): p95 < 30 ms, measured locally with k6 against MockProvider (§5.8) — measured, not assumed. The deployed figure depends on database latency (same region as the app, §9) and is reported, not promised.
 - No secrets in the repository. Configuration via environment variables / Container Apps secrets.
 - Monthly cost target: $0. Azure budget alert at $1.
 - Privacy by default: no prompt or completion content stored or logged.
@@ -231,28 +263,30 @@ A small ASP.NET Core app exposing an OpenAI-compatible `/v1/chat/completions`.
 Integration tests: WebApplicationFactory + Testcontainers PostgreSQL + in-process fake providers.
 
 **Auth and request validation**
-1. Missing / unknown / inactive key → 401 `invalid_api_key`.
+1. Missing / unknown / inactive key → 401 `invalid_api_key`. Database unreachable on a tenant-cache miss → 503 `service_unavailable`.
 2. Unknown alias → 404 `model_not_found`; alias not allowed → 403 `model_not_allowed`; `GET /v1/models` lists only the tenant's aliases.
-3. Malformed JSON or missing `model`/`messages` → 400 `invalid_request`; `stream: true` → 400 `stream_not_supported`.
+3. Malformed JSON or missing `model`/`messages` → 400 `invalid_request`; `stream: true` → 400 `stream_not_supported`; body over `MaxRequestBodyBytes` → 413 `payload_too_large`.
 4. The upstream request carries the provider's key and never the client's key; only allow-listed headers are forwarded; `model` is rewritten to the target model id; unknown body fields arrive unchanged.
 
 **Budget and usage log**
 5. Valid request → 200, provider body unchanged, `x-tollgate-*` headers present, exactly one log row, `used_tokens` = actual usage, `reserved_tokens` back to 0.
 6. Budget exhausted → 429 `budget_exceeded` with `Retry-After`; the fake provider received no call.
 7. A single request whose estimate exceeds the daily limit → 400 `invalid_request`.
-8. **Concurrency** (real PostgreSQL): the budget fits exactly N requests at the estimate (computed with the app's own estimator); the fake returns usage equal to the estimate; fire 10×N requests in parallel → exactly N succeed, the rest get 429 `budget_exceeded`, `used_tokens` = N × estimate, `reserved_tokens` = 0.
+8. **Concurrency** (real PostgreSQL): the budget fits exactly N requests at the estimate (computed with the app's own estimator); the fake returns usage equal to the estimate; fire 10×N requests in parallel → exactly N succeed, the rest get 429 `budget_exceeded`, `used_tokens` = N × estimate, `reserved_tokens` = 0. The same holds when the burst is the day's first traffic and no `daily_usage` row exists yet.
 9. **Day rollover:** reserve before UTC midnight, finish after it (controlled with `TimeProvider`) → the reservation's day is settled; the new day's row is untouched.
-10. Provider response without `usage` → estimate used, `usage_estimated = true`.
+10. Provider response without `usage` → estimate used, `usage_estimated = true`. A 2xx whose body isn't a JSON object → 502 `upstream_invalid_response`, secondary **not** called, the estimate settled, `usage_estimated = true`.
 
 **Fallback**
 11. Primary returns 429 → secondary used, `fallback_used = true`, `attempts = 2`.
-12. Primary returns 500, times out, returns 401, or returns 404 → secondary used.
-13. Primary circuit open → primary skipped without a call.
+12. Primary returns 500, times out, returns 401, 403 or 404 → secondary used.
+13. Primary circuit open → primary skipped without a call; secondary serves with `attempts = 1`, `fallback_used = true`.
+13b. Every target's circuit open → 503 `upstream_circuit_open` with `Retry-After`, no upstream call, reservation released.
 14. Primary returns 400 → 400 returned to client, secondary **not** called, reservation released.
 15. All targets fail → 502 `upstream_unavailable`, reservation released, log row with `error_code`.
+15b. Client disconnects during the upstream call → the call is cancelled and the reservation released.
 
 **Rate limiting**
-16. RPM exceeded → 429 `rate_limited` with `Retry-After` and the OpenAI error body.
+16. RPM exceeded → 429 `rate_limited` with `Retry-After` and the OpenAI error body; no `request_log` row.
 
 **Delivery**
 17. CI (GitHub Actions) runs format check, build and all tests on every push and PR.
@@ -274,7 +308,7 @@ src/
     Usage/         usage log, pricing, metrics
     Endpoints/     /v1/chat/completions, /v1/models, health
     Data/          DbContext, migrations
-    Cli/           tenants create
+    Cli/           tenants create | deactivate | list
   Tollgate.MockProvider/
   Tollgate.AppHost/          Aspire: gateway + PostgreSQL + MockProvider
   Tollgate.ServiceDefaults/  OpenTelemetry, health checks
@@ -291,6 +325,9 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 - Azure Container Apps, Consumption plan, min replicas 0, **max replicas 1** (in-memory rate limiter and tenant cache). Liveness probe `/health/live`, readiness probe `/health/ready`.
 - PostgreSQL: a free-tier managed Postgres (e.g. Neon); check current free limits. **Same metro region as the app** (e.g. both in Frankfurt) — every request makes a few database round trips. Direct (non-pooled) connection string: one replica with a small Npgsql pool doesn't need an external pooler.
 - EF Core migrations are applied at startup. Safe only because there is exactly one replica; v1 moves them into the pipeline.
+- During a revision switch the old and new replica briefly run side by side, so a migration must stay compatible with the previous revision.
+- Graceful shutdown: `HostOptions.ShutdownTimeout` and the Container Apps termination grace period are both ≥ 65 s, longer than the 60 s overall deadline, so a deploy doesn't cut in-flight requests and leak their reservations.
+- The readiness probe's timeout and failure threshold (or a startup probe) must allow a cold serverless database to wake up; otherwise the replica may never become ready.
 - Cold starts (scale-to-zero app + serverless Postgres) are accepted in v0 and documented.
 - Azure budget alert at $1 is part of the deploy step, not an afterthought.
 
@@ -298,15 +335,15 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 
 | Step | Work | Criteria |
 |---|---|---|
-| 1 | Scaffold: projects, `global.json`, central package management, warnings as errors, `/health/live`, CI (format, build, test) | 17 |
-| 2 | Data: DbContext, migrations for `tenants`, `daily_usage`, `request_log`, migrate at startup, `tenants create` CLI | — |
-| 3 | Auth: key generation and hashing, authentication handler, tenant cache | 1 |
-| 4 | Endpoint: request validation, alias resolution, forwarding to a single target, `/v1/models` | 2, 3, 4 |
+| 1 | Scaffold: Gateway, ServiceDefaults and test projects, `global.json`, central package management, warnings as errors, `/health/live`, CI (format, build, test) | 17 |
+| 2 | Data: DbContext, migrations for `tenants`, `daily_usage`, `request_log`, migrate at startup, `/health/ready`, AppHost (gateway + PostgreSQL), key generation and hashing, `tenants create / deactivate / list` CLI | — |
+| 3 | Auth: authentication handler, tenant cache (positive + bounded negative), `GET /v1/models` | 1 |
+| 4 | Endpoint: provider and alias options, request validation and body limit, alias resolution, forwarding to a single target, `/v1/models` filtered by configured aliases; real model ids and prices | 2, 3, 4 |
 | 5 | Budget + usage log: estimator, reserve / settle / release, single transaction, day rollover, concurrency | 5–10 |
-| 6 | Fallback and circuit breaker | 11–15 |
+| 6 | Fallback and circuit breaker | 11–15b |
 | 7 | Rate limiting | 16 |
 | 8 | Metrics and OpenTelemetry wiring (verify in the Aspire dashboard) | — |
-| 9 | MockProvider with control endpoint | — |
+| 9 | MockProvider with control endpoint, added to the AppHost; k6 overhead measurement (§6) | — |
 | 10 | Dockerfile, deploy workflow (OIDC), budget alert, README, live `curl` | 18–20 |
 
 ## 11. Interview map — what this project lets me defend
@@ -318,6 +355,8 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 | The provider returns 429: retry, fall back, or open the circuit? | §5.5, ADR-0001 |
 | Why no retries on the same provider? | §5.5 (double billing) |
 | A provider returns 404 — is that the client's fault? | §5.5 decision table |
+| Why does a 401 open the circuit but a 404 doesn't? | §5.5 |
+| The provider returned 2xx with a broken body — why not fall back? | §5.4, §5.5 (double billing) |
 | Why SHA-256 for keys and not bcrypt? | §5.2 |
 | Isn't the gateway a single point of failure? | §9, §12: yes in v0; v2 plan |
 | Why build this instead of using LiteLLM? | §3 |
@@ -326,14 +365,18 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 
 ## 12. Known limitations (v0) — copy into the README
 - **Single replica.** Rate limiter, tenant cache and startup migrations assume one instance. The gateway is a single point of failure.
-- **Budget overrun is possible but bounded.** Actual usage can exceed the estimate (no completion limit sent, non-OpenAI tokenizers, images, tools). `used` can go slightly over the limit; later requests are then refused.
-- **Leaked reservations.** If the process dies between reserve and settle, or settlement fails, the reservation stays until the UTC day rolls over. It errs toward over-counting. (v2: reservation rows with a TTL.)
+- **Budget overrun is possible, and its bound is loose.** Actual usage can exceed the estimate: no completion limit is sent upstream, so a request without `max_tokens` reserves `DefaultCompletionReserve` but can produce up to the model's maximum output; non-OpenAI tokenizers, images and tools add to the gap. The worst case per tenant is roughly (requests in flight at once) × (model's maximum output) — the RPM limit caps the arrival rate, not the overlap. `used` can go over the limit; later requests are then refused. `request_log.estimated_tokens` records the estimate so the gap can be measured (§13).
+- **Leaked reservations.** If the process dies between reserve and settle, or settlement fails, the reservation stays until the UTC day rolls over. It errs toward over-counting. A shutdown grace period ≥ 65 s (§9) keeps deploys from causing this, but doesn't cover crashes. (v2: reservation rows with a TTL.)
 - **Billed but not counted.** A timed-out or client-cancelled call is released, but the provider may still have billed it.
+- **Broken 2xx bodies are counted at the estimate.** A 2xx whose body isn't a JSON object is answered with 502 and settled at the estimate; the provider most likely billed the real amount. There is no fallback, to avoid a second bill.
+- **Client errors aren't tried elsewhere.** A provider 4xx other than 401/403/404/408/429 is returned to the client without fallback, though another provider might have accepted the request (provider-specific parameters, a different context window).
+- **Misleading `Retry-After` near the limit.** `budget_exceeded` points to the next UTC midnight even when only in-flight reservations block the request and would free up sooner.
 - **Revocation delay.** A deactivated key works for up to 60 s (tenant cache).
-- **Unauthenticated traffic.** Invalid keys aren't rate-limited and each one costs a database lookup. (v1: per-IP limit behind forwarded headers.)
+- **Rate-limit changes need a restart.** A limiter partition keeps the `rpm_limit` it was created with.
+- **Unauthenticated traffic.** Invalid keys aren't rate-limited. Unknown keys are cached negatively for a short TTL in a size-limited cache, separate from valid tenants so a flood can't evict them. A flood of distinct keys beyond the size limit isn't cached and costs one database lookup each. The cache is bounded deliberately: an unbounded negative cache is a memory DoS vector. (v1: per-IP limit behind forwarded headers.)
 - **Log growth.** `request_log` has no retention job yet; watch the free database storage limit.
 - **Cold starts** from scale-to-zero on both the app and the database.
 
 ## 13. Open questions
-- Which real providers (OpenAI-compatible endpoint + usable free tier)? At least one is needed before step 10 (deploy); a second makes fallback real in production.
-- Should the gateway inject a completion limit when the client sends none? v0: no, reserve the default instead. Revisit with real usage data.
+- ~~Which real providers?~~ Resolved in v0.3: primary Groq, secondary Google Gemini (OpenAI-compatible endpoint) — two companies for real failure isolation (§5.5). Model ids and prices are set in build step 4.
+- Should the gateway inject a completion limit when the client sends none? v0: no, reserve the default instead — injecting one would break the "change only the base URL" promise. Revisit with real usage data from `request_log.estimated_tokens` vs. actual tokens.
