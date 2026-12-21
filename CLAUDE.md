@@ -17,7 +17,9 @@ Read these before working:
 
 ## Commands
 - Build: `dotnet build`
-- Test: `dotnet test` (Docker must be running for Testcontainers)
+- Test: `dotnet test --solution Tollgate.slnx` (Docker must be running for Testcontainers). One test: `dotnet test --solution Tollgate.slnx --filter-method "*.Live_health_check_returns_200"`.
+  - Tests run on Microsoft.Testing.Platform (`global.json` → `test.runner`) because xunit.v3 4.x is MTP-based and the .NET 10 SDK no longer runs MTP projects through VSTest; pass `--solution` / `--project`, not a positional path.
+- Full local check: `scripts/verify.sh full` (same as CI); `scripts/verify.sh fast` = format + build only.
 - Run locally: `dotnet run --project src/Tollgate.AppHost` (gateway + PostgreSQL + MockProvider, Aspire dashboard)
 - Create a tenant: `dotnet run --project src/Tollgate.Gateway -- tenants create --name <name> --daily-limit <tokens> --rpm <n> --aliases <a,b>`
 - Format check: `dotnet format --verify-no-changes`

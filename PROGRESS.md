@@ -39,5 +39,6 @@
 10. Delivery — 10.1 Dockerfile · 10.2 deploy workflow (OIDC), budget alert, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
+- `Microsoft.NET.Test.Sdk` + `xunit.runner.visualstudio`: `dotnet test` (MTP) passes without them (checked). Whether C# Dev Kit Test Explorer needs them is unverified: on 2026-12-21 Dev Kit 11.12.10 refused to activate because the C# extension (2.160.4) is incompatible. After updating the C# extension, check Test Explorer without the two packages; remove them if it works.
 - Inject a completion limit when the client sends none? v0: no (SPEC §13); revisit with `estimated_tokens` data.
 - Model ids and prices for Groq and Gemini — set together in step 4.4.
