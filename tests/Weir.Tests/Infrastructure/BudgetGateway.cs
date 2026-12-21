@@ -41,7 +41,7 @@ public sealed class BudgetGateway(
 
     public static async Task<BudgetGateway> StartAsync(
         PostgresFixture postgres,
-        FakeProvider primary,
+        FakeProvider? primary,
         long dailyLimit = Limit,
         Dictionary<string, string?>? settings = null,
         FakeProvider? secondary = null,
@@ -68,7 +68,10 @@ public sealed class BudgetGateway(
             appConnectionString,
             settings ?? Settings(),
             clock ?? new FakeTimeProvider(Now),
-            new Dictionary<string, FakeProvider> { ["primary"] = primary, ["secondary"] = secondary ?? new FakeProvider() });
+            // A null primary keeps the real SocketsHttpHandler, for tests against a loopback server.
+            primary is null
+                ? new Dictionary<string, FakeProvider> { ["secondary"] = secondary ?? new FakeProvider() }
+                : new Dictionary<string, FakeProvider> { ["primary"] = primary, ["secondary"] = secondary ?? new FakeProvider() });
         return new BudgetGateway(
             app, AuthenticationTests.ClientWithKey(app, key), connectionString, tenantId,
             pooledConnectionString: maxPoolSize is null ? null : appConnectionString);

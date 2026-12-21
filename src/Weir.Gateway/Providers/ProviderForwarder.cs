@@ -101,6 +101,11 @@ public sealed class ProviderForwarder(
             // Includes a manually isolated circuit.
             return new AttemptResult(AttemptOutcome.Skipped, RequestSent: false);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The token was already cancelled when the pipeline started: Polly throws without calling the attempt.
+            return new AttemptResult(AttemptOutcome.Cancelled, attempt.RequestSent);
+        }
     }
 
     /// <summary>
