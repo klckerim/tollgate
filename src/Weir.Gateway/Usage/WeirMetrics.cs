@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using Weir.Gateway.Routing;
 
 namespace Weir.Gateway.Usage;
 
@@ -11,8 +12,20 @@ public sealed class WeirMetrics
 {
     public const string MeterName = "Weir";
 
+    /// <summary>
+    /// The GenAI conventions' recommended buckets for an inference call's duration, in seconds (ADR-0004): the
+    /// defaults stop at 10 s, and a completion often takes longer.
+    /// </summary>
+    public static readonly IReadOnlyList<double> UpstreamDurationBuckets =
+        [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60];
+
     private readonly Counter<long> _requests;
+    private readonly Counter<long> _tokens;
+    private readonly Counter<double> _costUsd;
+    private readonly Counter<long> _fallbacks;
+    private readonly Histogram<double> _upstreamDuration;
     private readonly Counter<long> _settleFailures;
+    private readonly Counter<long> _pricingMissing;
 
     public WeirMetrics(IMeterFactory meterFactory)
     {
@@ -22,6 +35,28 @@ public sealed class WeirMetrics
             "weir.requests",
             unit: "{request}",
             description: "Requests to /v1/*, by tenant, alias and outcome; includes those without a log row.");
+        _tokens = meter.CreateCounter<long>(
+            "weir.tokens",
+            unit: "{token}",
+            description: "Tokens billed per attempt: the provider's usage, or the estimate where it may have billed.");
+        _costUsd = meter.CreateCounter<double>(
+            "weir.cost.usd",
+            unit: "USD",
+            description: "Cost of the billed tokens at the configured prices; unpriced models are left out.");
+        _fallbacks = meter.CreateCounter<long>(
+            "weir.fallbacks",
+            unit: "{fallback}",
+            description: "Moves from one alias target to the next, by the provider left and why.");
+        _upstreamDuration = meter.CreateHistogram(
+            "weir.upstream.duration",
+            unit: "s",
+            description: "Duration of each upstream attempt that was made (skipped targets are not attempts).",
+            tags: null,
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = UpstreamDurationBuckets });
+        _pricingMissing = meter.CreateCounter<long>(
+            "weir.pricing.missing",
+            unit: "{attempt}",
+            description: "Billed attempts on a model without a configured price; their cost_usd is null (SPEC §6).");
         _settleFailures = meter.CreateCounter<long>(
             "weir.settle.failures",
             unit: "{failure}",
@@ -37,5 +72,54 @@ public sealed class WeirMetrics
             { "weir.outcome", outcome },
         });
 
+    /// <summary>An attempt was billed: the provider's reported usage, or the estimate (ADR-0003).</summary>
+    public void UsageBilled(string tenant, RouteTarget target, long inputTokens, long outputTokens, decimal? costUsd, bool priced)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        _tokens.Add(inputTokens, TokenTags(tenant, target, "input"));
+        _tokens.Add(outputTokens, TokenTags(tenant, target, "output"));
+        if (costUsd is { } cost)
+        {
+            _costUsd.Add((double)cost, new TagList
+            {
+                { "weir.tenant", tenant },
+                { "weir.provider", target.Provider },
+                { "weir.model", target.Model },
+            });
+        }
+        else if (!priced)
+        {
+            _pricingMissing.Add(1, new TagList { { "weir.provider", target.Provider }, { "weir.model", target.Model } });
+        }
+    }
+
+    public void FallbackTaken(string alias, string fromProvider, string reason) =>
+        _fallbacks.Add(1, new TagList
+        {
+            { "weir.alias", alias },
+            { "weir.from_provider", fromProvider },
+            { "weir.fallback.reason", reason },
+        });
+
+    /// <summary>One upstream attempt ended; <paramref name="errorType"/> is null when it answered usefully.</summary>
+    public void UpstreamAttempted(RouteTarget target, TimeSpan duration, string? errorType)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        _upstreamDuration.Record(duration.TotalSeconds, new TagList
+        {
+            { "weir.provider", target.Provider },
+            { "weir.model", target.Model },
+            { "error.type", errorType },
+        });
+    }
+
     public void SettleFailed() => _settleFailures.Add(1);
+
+    private static TagList TokenTags(string tenant, RouteTarget target, string type) => new()
+    {
+        { "weir.tenant", tenant },
+        { "weir.provider", target.Provider },
+        { "weir.model", target.Model },
+        { "weir.token.type", type },
+    };
 }

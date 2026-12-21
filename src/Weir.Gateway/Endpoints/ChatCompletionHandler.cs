@@ -67,7 +67,7 @@ public sealed partial class ChatCompletionHandler(
     {
         ArgumentNullException.ThrowIfNull(context);
         var tenant = context.GetTenant();
-        var call = new Call(tenant.Id, timeProvider.GetTimestamp(), context.Features.Get<RequestOutcome>());
+        var call = new Call(tenant.Id, tenant.Name, timeProvider.GetTimestamp(), context.Features.Get<RequestOutcome>());
         var aborted = context.RequestAborted;
 
         var limit = options.Value.MaxRequestBodyBytes;
@@ -213,6 +213,7 @@ public sealed partial class ChatCompletionHandler(
                 var previousTarget = call.Target;
                 call.Target = target;
                 call.Attempts++;
+                var attemptStarted = timeProvider.GetTimestamp();
                 var result = await forwarder.SendAsync(attempt, stop.Token);
 
                 if (result.Outcome == AttemptOutcome.Skipped)
@@ -222,14 +223,22 @@ public sealed partial class ChatCompletionHandler(
                     call.Attempts--;
                     attempt = null;
                     LogCircuitOpen(logger, target.Provider);
+                    if (index < targets.Count - 1)
+                    {
+                        metrics.FallbackTaken(call.Alias!, target.Provider, AttemptMetrics.FallbackReason(result));
+                    }
+
                     continue;
                 }
+
+                var attemptDuration = timeProvider.GetElapsedTime(attemptStarted);
 
                 if (result.Outcome == AttemptOutcome.Cancelled)
                 {
                     // The client left or the deadline expired: the call is cancelled, but the provider may already
                     // have billed it (ADR-0003). No fallback either way.
                     finished = true;
+                    metrics.UpstreamAttempted(target, attemptDuration, AttemptMetrics.ErrorType(result, decision: null));
                     var abandoned = AttemptDecision.ForAbandoned(result.RequestSent);
                     if (aborted.IsCancellationRequested)
                     {
@@ -243,6 +252,7 @@ public sealed partial class ChatCompletionHandler(
                 }
 
                 var (decision, reported) = Decide(target, result);
+                metrics.UpstreamAttempted(target, attemptDuration, AttemptMetrics.ErrorType(result, decision));
                 var upstream = result.Response;
                 switch (decision.Action)
                 {
@@ -251,6 +261,7 @@ public sealed partial class ChatCompletionHandler(
                             var billed = reported ?? estimated;
                             call.FallbackUsed = index > 0;
                             finished = true;
+                            RecordBilled(call, target, billed);
                             var remaining = await SettleAsync(call, held, billed.Total, Log(
                                 call, upstream.StatusCode, errorCode: null, billed, usageEstimated: reported is null,
                                 prices.CostUsd(target, billed)));
@@ -273,6 +284,7 @@ public sealed partial class ChatCompletionHandler(
                         return UpstreamInvalidResponse.ToResult();
 
                     case AttemptAction.Fallback when index < targets.Count - 1:
+                        metrics.FallbackTaken(call.Alias!, target.Provider, AttemptMetrics.FallbackReason(result));
                         if (decision.Budget == AttemptBudget.SettleEstimate)
                         {
                             await SettleBilledAttemptAsync(call, held, target, estimated);
@@ -389,6 +401,11 @@ public sealed partial class ChatCompletionHandler(
         }
 
         var cost = call.Target is { } target ? prices.CostUsd(target, estimated) : null;
+        if (call.Target is { } billedTarget)
+        {
+            RecordBilled(call, billedTarget, estimated);
+        }
+
         await SettleAsync(
             call, reservation, estimated.Total, Log(call, statusCode, errorCode, estimated, usageEstimated: true, cost));
     }
@@ -410,7 +427,13 @@ public sealed partial class ChatCompletionHandler(
         }
 
         call.AddBilled(estimated, prices.CostUsd(target, estimated));
+        RecordBilled(call, target, estimated);
     }
+
+    /// <summary>Counts an attempt's billed tokens and cost under the provider and model that billed them.</summary>
+    private void RecordBilled(Call call, RouteTarget target, BilledTokens tokens) =>
+        metrics.UsageBilled(
+            call.TenantName, target, tokens.Input, tokens.Output, prices.CostUsd(target, tokens), prices.HasPrice(target));
 
     /// <summary>
     /// A new reservation for the next target after an attempt was billed at the estimate (SPEC §5.4 step 2, ADR-0003).
@@ -574,9 +597,11 @@ public sealed partial class ChatCompletionHandler(
     }
 
     /// <summary>What the log row needs to know about the request so far.</summary>
-    private sealed class Call(Guid tenantId, long startedAt, RequestOutcome? outcome)
+    private sealed class Call(Guid tenantId, string tenantName, long startedAt, RequestOutcome? outcome)
     {
         public Guid TenantId { get; } = tenantId;
+
+        public string TenantName { get; } = tenantName;
 
         public long StartedAt { get; } = startedAt;
 
