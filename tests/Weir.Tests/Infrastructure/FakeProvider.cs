@@ -62,6 +62,17 @@ public sealed class FakeProvider : HttpMessageHandler
         throw new InvalidOperationException("Unreachable: the delay only ends by cancellation.");
     });
 
+    /// <summary>
+    /// A response whose status and headers arrive but whose body doesn't: it stalls until the gateway gives up, or
+    /// fails with <paramref name="error"/> (a reset mid-body).
+    /// </summary>
+    public static HttpResponseMessage BrokenBody(HttpStatusCode status, Exception? error = null)
+    {
+        var content = new StreamContent(new BrokenBodyStream(error));
+        content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        return new HttpResponseMessage(status) { Content = content };
+    }
+
     public static HttpResponseMessage Json(HttpStatusCode status, string body) =>
         new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
 

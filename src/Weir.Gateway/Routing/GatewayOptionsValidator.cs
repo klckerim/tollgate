@@ -107,6 +107,12 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
         {
             errors.Add($"Weir:Timeouts:OverallSeconds must be greater than 0 and at most {MaxTimeoutSeconds}.");
         }
+        else if (options.Timeouts.OverallSeconds <= options.Timeouts.AttemptSeconds)
+        {
+            // Otherwise the deadline always cuts a hanging attempt first. That isn't the provider's failure, so the
+            // breaker would never open for a provider that hangs.
+            errors.Add("Weir:Timeouts:OverallSeconds must be greater than Weir:Timeouts:AttemptSeconds.");
+        }
 
         // Polly's own limits: it refuses smaller windows and throughputs.
         var breaker = options.CircuitBreaker;

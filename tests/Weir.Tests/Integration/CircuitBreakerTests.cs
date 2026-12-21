@@ -92,9 +92,13 @@ public sealed class CircuitBreakerTests(PostgresFixture postgres)
     [InlineData("429")]
     [InlineData("408")]
     [InlineData("401")]
+    [InlineData("402")]
     [InlineData("403")]
+    [InlineData("407")]
     [InlineData("connection")]
     [InlineData("timeout")]
+    [InlineData("stalled 2xx body")]
+    [InlineData("reset 2xx body")]
     public async Task Breaker_counts_failures_the_table_marks(string failure)
     {
         var primary = Failing(new FakeProvider(), failure);
@@ -186,6 +190,10 @@ public sealed class CircuitBreakerTests(PostgresFixture postgres)
     {
         "connection" => provider.WithoutReadingBody().Throw(new HttpRequestException("connection refused")),
         "timeout" => provider.Hang(),
+        // The status arrives, the body doesn't: answered 502 without a fallback, but the provider failed.
+        "stalled 2xx body" => provider.RespondWith(_ => FakeProvider.BrokenBody(HttpStatusCode.OK)),
+        "reset 2xx body" => provider.RespondWith(
+            _ => FakeProvider.BrokenBody(HttpStatusCode.OK, new IOException("connection reset"))),
         _ => provider.RespondWith((HttpStatusCode)int.Parse(failure, CultureInfo.InvariantCulture), "{}"),
     };
 

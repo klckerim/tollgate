@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Net;
-using System.Net.Http.Headers;
 using Weir.Tests.Infrastructure;
 
 namespace Weir.Tests.Integration;
@@ -105,52 +104,76 @@ public sealed class TimeoutTests(PostgresFixture postgres)
     [Fact]
     public async Task Overall_deadline_ends_the_request_with_502_and_settles_the_attempt_in_flight_once_sent()
     {
+        // The primary times out at 0.4 s (billed); the deadline cuts the secondary at 0.7 s, after its body was sent.
         var primary = new FakeProvider().Hang();
-        var secondary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);
-        await using var gateway = await StartAsync(primary, secondary, attemptSeconds: 30, overallSeconds: 0.5);
+        var secondary = new FakeProvider().Hang();
+        await using var gateway = await StartAsync(primary, secondary, attemptSeconds: 0.4, overallSeconds: 0.7);
         var estimate = gateway.Estimate(RequestBody);
 
         var elapsed = Stopwatch.StartNew();
         using var response = await gateway.PostAsync();
 
         await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadGateway, "api_error", "upstream_unavailable");
-        Assert.InRange(elapsed.Elapsed, TimeSpan.FromSeconds(0.5), BudgetGateway.WaitLimit);
+        Assert.InRange(elapsed.Elapsed, TimeSpan.FromSeconds(0.7), BudgetGateway.WaitLimit);
         Assert.Equal(1, primary.CancelledCalls);
-        Assert.Empty(secondary.Requests); // no time left for a fallback
-        Assert.Equal((estimate, 0), await gateway.UsageAsync());
+        Assert.Equal(1, secondary.CancelledCalls);
+        Assert.Equal((2 * estimate, 0), await gateway.UsageAsync());
         var row = Assert.Single(await gateway.LogRowsAsync());
         Assert.Equal(502, row.StatusCode);
-        Assert.Equal(1, row.Attempts);
+        Assert.Equal("secondary", row.Provider);
+        Assert.Equal(2, row.Attempts);
         Assert.True(row.UsageEstimated);
+        Assert.Equal(2 * estimate, row.PromptTokens + row.CompletionTokens);
     }
 
     [Fact]
-    public async Task Overall_deadline_before_the_body_was_sent_releases()
+    public async Task Overall_deadline_before_the_body_was_sent_releases_that_attempt()
     {
-        var primary = new FakeProvider().WithoutReadingBody().Hang();
-        await using var gateway = await StartAsync(primary, new FakeProvider(), attemptSeconds: 30, overallSeconds: 0.5);
-
-        using var response = await gateway.PostAsync();
-
-        await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadGateway, "api_error", "upstream_unavailable");
-        Assert.Equal((0, 0), await gateway.UsageAsync());
-        Assert.False(Assert.Single(await gateway.LogRowsAsync()).UsageEstimated);
-    }
-
-    [Fact]
-    public async Task Overall_deadline_after_a_timed_out_attempt_stops_before_the_next_target()
-    {
-        // The primary's timeout uses up the whole deadline: the secondary is never called, and nothing is reserved again.
+        // The deadline cuts the secondary before its body went out: only the billed primary counts.
         var primary = new FakeProvider().Hang();
-        var secondary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);
-        await using var gateway = await StartAsync(primary, secondary, attemptSeconds: 0.5, overallSeconds: 0.5);
+        var secondary = new FakeProvider().WithoutReadingBody().Hang();
+        await using var gateway = await StartAsync(primary, secondary, attemptSeconds: 0.4, overallSeconds: 0.7);
         var estimate = gateway.Estimate(RequestBody);
 
         using var response = await gateway.PostAsync();
 
         await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadGateway, "api_error", "upstream_unavailable");
-        Assert.Empty(secondary.Requests);
+        Assert.Equal(1, secondary.CancelledCalls);
         Assert.Equal((estimate, 0), await gateway.UsageAsync());
+        var row = Assert.Single(await gateway.LogRowsAsync());
+        Assert.Equal(2, row.Attempts);
+        Assert.Equal(estimate, row.PromptTokens + row.CompletionTokens);
+    }
+
+    [Fact]
+    public async Task Overall_deadline_that_expires_between_attempts_stops_before_the_next_target()
+    {
+        // The billed primary's settle waits for a row lock until the deadline has passed; then no target is left to try.
+        var called = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var primary = new FakeProvider().Hang(called);
+        var secondary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);
+        await using var gateway = await StartAsync(primary, secondary, attemptSeconds: 0.3, overallSeconds: 0.6);
+        var estimate = gateway.Estimate(RequestBody);
+
+        var sending = gateway.PostAsync();
+        await called.Task.WaitAsync(BudgetGateway.WaitLimit, CancellationToken);
+        await using var holder = await gateway.OpenConnectionAsync();
+        await using var transaction = await holder.BeginTransactionAsync(CancellationToken);
+        await using (var lockRow = new Npgsql.NpgsqlCommand(
+            "SELECT 1 FROM daily_usage WHERE tenant_id = $1 FOR UPDATE", holder, transaction))
+        {
+            lockRow.Parameters.Add(new Npgsql.NpgsqlParameter { Value = gateway.TenantId });
+            await lockRow.ExecuteScalarAsync(CancellationToken);
+        }
+
+        await gateway.WaitUntilAStatementWaitsForALockAsync(); // the settle of the timed-out primary
+        await Task.Delay(TimeSpan.FromSeconds(0.6), CancellationToken); // past the deadline for sure
+        await transaction.RollbackAsync(CancellationToken);
+        using var response = await sending;
+
+        await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadGateway, "api_error", "upstream_unavailable");
+        Assert.Empty(secondary.Requests);
+        Assert.Equal((estimate, 0), await gateway.UsageAsync()); // billed once, nothing reserved again
         var row = Assert.Single(await gateway.LogRowsAsync());
         Assert.Equal(1, row.Attempts);
         Assert.True(row.UsageEstimated);
@@ -160,7 +183,7 @@ public sealed class TimeoutTests(PostgresFixture postgres)
     public async Task Timeout_while_reading_a_success_body_returns_502_upstream_invalid_response_without_fallback()
     {
         // The 2xx status says the provider did the work; another call could bill twice (SPEC §5.1).
-        var primary = new FakeProvider().RespondWith(_ => HangingBody(HttpStatusCode.OK));
+        var primary = new FakeProvider().RespondWith(_ => FakeProvider.BrokenBody(HttpStatusCode.OK));
         var secondary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);
         await using var gateway = await StartAsync(primary, secondary, attemptSeconds: 0.5);
         var estimate = gateway.Estimate(RequestBody);
@@ -176,7 +199,7 @@ public sealed class TimeoutTests(PostgresFixture postgres)
     [Fact]
     public async Task Timeout_while_reading_a_failure_body_falls_back_and_releases()
     {
-        var primary = new FakeProvider().RespondWith(_ => HangingBody(HttpStatusCode.InternalServerError));
+        var primary = new FakeProvider().RespondWith(_ => FakeProvider.BrokenBody(HttpStatusCode.InternalServerError));
         var secondary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);
         await using var gateway = await StartAsync(primary, secondary, attemptSeconds: 0.5);
 
@@ -188,13 +211,6 @@ public sealed class TimeoutTests(PostgresFixture postgres)
 
     private static string Header(HttpResponseMessage response, string name) => Assert.Single(response.Headers.GetValues(name));
 
-    private static HttpResponseMessage HangingBody(HttpStatusCode status)
-    {
-        var content = new StreamContent(new HangingStream());
-        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        return new HttpResponseMessage(status) { Content = content };
-    }
-
     private Task<BudgetGateway> StartAsync(
         FakeProvider primary, FakeProvider secondary, double attemptSeconds, double overallSeconds = 5)
     {
@@ -202,44 +218,5 @@ public sealed class TimeoutTests(PostgresFixture postgres)
         settings["Weir:Timeouts:AttemptSeconds"] = attemptSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
         settings["Weir:Timeouts:OverallSeconds"] = overallSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return BudgetGateway.StartAsync(postgres, primary, settings: settings, secondary: secondary);
-    }
-
-    /// <summary>A response body whose bytes never arrive: every read waits until it is cancelled.</summary>
-    private sealed class HangingStream : Stream
-    {
-        public override bool CanRead => true;
-
-        public override bool CanSeek => false;
-
-        public override bool CanWrite => false;
-
-        public override long Length => throw new NotSupportedException();
-
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            await Task.Delay(Timeout.Infinite, cancellationToken);
-            return 0;
-        }
-
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
-
-        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-        public override void Flush()
-        {
-        }
-
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

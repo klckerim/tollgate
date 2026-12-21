@@ -171,6 +171,18 @@ public sealed class GatewayOptionsTests
         Assert.Equal((0.5, 30.0, 5, 30.0), (breaker.FailureRatio, breaker.SamplingSeconds, breaker.MinimumThroughput, breaker.BreakSeconds));
     }
 
+    [Theory]
+    [InlineData(30, 30)]
+    [InlineData(30, 20)]
+    public void Overall_deadline_must_be_longer_than_one_attempt(double attempt, double overall)
+    {
+        var options = ValidOptions();
+        options.Timeouts.AttemptSeconds = attempt;
+        options.Timeouts.OverallSeconds = overall;
+
+        AssertFails(options, "Weir:Timeouts:OverallSeconds must be greater than Weir:Timeouts:AttemptSeconds");
+    }
+
     [Fact]
     public void Timeouts_default_to_the_spec_values()
     {

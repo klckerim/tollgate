@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.6 · Owner: Kerim · Last updated: 2026-12-21
+Status: Draft v0.7 · Owner: Kerim · Last updated: 2026-12-22
 
 ---
 
@@ -69,6 +69,7 @@ Explicitly out:
 
 ### v2 — maybe
 - Redis-backed distributed rate limiting and budgets (multi-replica)
+- Limit a single tenant's contribution to a provider's circuit breaker (§12)
 - Exact-match response cache, later a semantic cache
 - Admin API, key rotation
 
@@ -255,16 +256,17 @@ Decision per attempt:
 |---|---|---|---|
 | 2xx, body is a JSON object | Return to client | Settle actual usage | no |
 | 2xx, body isn't a JSON object or exceeds `MaxResponseBodyBytes` | `502 upstream_invalid_response`, **no fallback**. The provider most likely billed; another attempt could bill twice. | Settle at the estimate | no |
+| 2xx, then the body stalls or breaks off (attempt timeout or connection reset while reading it) | `502 upstream_invalid_response`, **no fallback**, as above. | Settle at the estimate | yes — the provider failed mid-response; counting it can't bill twice, the breaker never retries |
 | 429, 408, 5xx | Next target | Release this attempt; its reservation carries over to the next target | yes |
 | Connection not established, or body not sent in full | Next target | Release this attempt; reservation carries over | yes |
 | Sent, then timeout / connection reset / unreadable response, before a status arrived | Next target, after reserving the estimate again (refused → `429 budget_exceeded`) | Settle this attempt at the estimate | yes |
-| 401, 403 | Next target, log `provider_config_error`. The client sent an alias, so a wrong key is our configuration's fault, not the client's. | Release this attempt; reservation carries over | yes |
+| 401, 402, 403, 407 | Next target, log `provider_config_error`. The client sent an alias, so a wrong key, an account out of credits (402) or a proxy wanting credentials (407) is our configuration's fault, not the client's. Never passed through: it would show the provider account's state to a tenant. | Release this attempt; reservation carries over | yes |
 | 404 | Next target, log `provider_config_error` (most likely a wrong model id in our configuration). | Release this attempt; reservation carries over | no |
 | 3xx | Redirects are not followed. Next target, log `provider_config_error` (most likely a wrong `BaseUrl`). | Release this attempt; reservation carries over | no |
 | Circuit open | Skip the target without calling it. If every target is skipped → `503 upstream_circuit_open`. | Nothing for this target; release if every target is skipped | — |
 | Any other 4xx (400, 413, 422, …) | Return to client, **no fallback** | Release | no |
 
-**Why 401/403 count toward the breaker and 404 doesn't.** The breaker is per provider. 401 and 403 are provider-wide — a wrong, expired or unauthorized key. If they didn't count, a broken primary key would make every request try the primary first, fail, then fall back: a wasted attempt and added latency on every request, with the breaker never opening. 404 is usually model-specific — a wrong model id in one alias. Counting it would let one bad model id blackhole the healthy models on the same provider. So a 404 falls back and is logged and counted as `provider_config_error`; a persistent 404 costs only that alias one extra attempt and stays visible in metrics. Because of `MinimumThroughput` and `FailureRatio`, a single 401/403 doesn't open the breaker. A breaker per (provider, model) would handle 404 too, but it changes the per-provider design and isn't worth it in v0.
+**Why 401/402/403/407 count toward the breaker and 404 doesn't.** The breaker is per provider. 401, 402, 403 and 407 are provider-wide — a wrong, expired or unauthorized key, an account out of credits, a proxy that wants credentials. If they didn't count, a broken primary key would make every request try the primary first, fail, then fall back: a wasted attempt and added latency on every request, with the breaker never opening. 404 is usually model-specific — a wrong model id in one alias. Counting it would let one bad model id blackhole the healthy models on the same provider. So a 404 falls back and is logged and counted as `provider_config_error`; a persistent 404 costs only that alias one extra attempt and stays visible in metrics. Because of `MinimumThroughput` and `FailureRatio`, a single 401/403 doesn't open the breaker. A breaker per (provider, model) would handle 404 too, but it changes the per-provider design and isn't worth it in v0.
 
 **Why other 4xx don't fall back.** They are assumed to be the request's fault. That isn't always true across providers — one may reject a parameter another accepts, or have a smaller context window — but falling back would risk a second billed call for a request that is most likely invalid everywhere. Listed as a limitation in §12.
 
@@ -272,7 +274,7 @@ Decision per attempt:
 - Each provider has its own named `HttpClient` (`HttpClient.Timeout` disabled, redirects not followed, automatic response decompression so `usage` can be parsed) with a resilience pipeline: circuit breaker wrapping a per-attempt timeout, so timeouts count as failures. The breaker counts what the table above marks.
 - The Aspire ServiceDefaults template adds a standard resilience handler (which retries) to every `HttpClient`. Weir removes it; provider clients carry only their own pipeline.
 - `BaseUrl` is normalized to end with `/`, and requests use the relative path `chat/completions`, so both `…/openai/v1` and `…/v1beta/openai/` resolve correctly.
-- An overall deadline (default 60 s) covers all attempts. When it expires → 502; an attempt in flight whose body was sent is settled at the estimate, otherwise the reservation is released (§5.4).
+- An overall deadline (default 60 s) covers all attempts. When it expires → 502; an attempt in flight whose body was sent is settled at the estimate, otherwise the reservation is released (§5.4). The deadline cutting an attempt isn't the provider's failure, so it doesn't count toward the breaker. `OverallSeconds` must be greater than `AttemptSeconds` (checked at startup); otherwise the deadline would always cut a hanging attempt first and the breaker would never open for a provider that hangs.
 - All timeouts and breaker settings come from configuration; tests use small values.
 - Upstream request headers are an allow-list: `Content-Type: application/json`, `Accept: application/json`, `User-Agent: Weir/<version>`, `Authorization: Bearer <provider key>` (only when the provider has a key), and W3C trace context (`traceparent`, `tracestate`) added by HttpClient instrumentation. The client's `Authorization` header and all other client headers are never forwarded (ADR-0001).
 - Upstream error response bodies are never logged; they can echo request content.
@@ -432,7 +434,10 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 - **Counted but maybe not billed.** An attempt that was sent and then timed out, broke off or lost its client is settled at the estimate, because the provider may have billed it (ADR-0003). If the provider didn't bill it, the tenant has lost that budget. With fallback, a request can cost up to (number of targets) × estimate. An unreliable provider therefore uses up tenants' budgets; the circuit breaker limits how often.
 - **Images are estimated by their bytes.** Images are outside v0's scope. A content part that isn't text counts as the UTF-8 length of its JSON, which isn't a token count. A base64 data URI is heavily over-estimated, so a request with a large inline image can be refused (400 over the daily limit, or 429) although its real cost would fit. An image given by URL is under-estimated, because only the URL's bytes count. Settlement uses the provider's reported usage either way.
 - **Broken 2xx bodies are counted at the estimate.** A 2xx whose body isn't a JSON object is answered with 502 and settled at the estimate; the provider most likely billed the real amount. There is no fallback, to avoid a second bill.
-- **Client errors aren't tried elsewhere.** A provider 4xx other than 401/403/404/408/429 is returned to the client without fallback, though another provider might have accepted the request (provider-specific parameters, a different context window).
+- **Client errors aren't tried elsewhere.** A provider 4xx other than 401/402/403/404/407/408/429 is returned to the client without fallback, though another provider might have accepted the request (provider-specific parameters, a different context window).
+- **One tenant can open a provider's circuit for everyone.** The breaker is per provider and shared by all tenants. A tenant that sends about `MinimumThroughput` (5) requests within `SamplingSeconds` (30 s) that make the provider fail in a way the breaker counts (time out past `AttemptSeconds`, provoke a 429 or 5xx) opens the circuit for every tenant for `BreakSeconds` (30 s), and can keep failing the half-open probe to hold it open. Per-tenant rate limiting (§5.3) does **not** prevent this: 5 requests in 30 s are below any sensible RPM limit. Accepted for v0, where tenants are few and known; the attacker pays its own estimates (ADR-0003). v2 idea: limit how much a single tenant's failures can contribute to a provider's breaker.
+- **The breaker's view of cancelled attempts.** An attempt cut by the client leaving or by the overall deadline counts as a success sample (Polly records every outcome it isn't told to count as a failure). A half-open probe whose client leaves therefore closes the circuit without evidence that the provider recovered; the next failures reopen it.
+- **A re-reservation can answer 429 for a target that is skipped anyway.** After an attempt was billed at the estimate, Weir reserves again before it learns that the next target's circuit is open. With a tight budget the request ends with `429 budget_exceeded` instead of `502 upstream_unavailable` / `503 upstream_circuit_open`, and the reservation costs a database round trip for a call that never happens.
 - **Misleading `Retry-After` near the limit.** `budget_exceeded` points to the next UTC midnight even when only in-flight reservations block the request and would free up sooner.
 - **Revocation delay.** A deactivated key works for up to 60 s (tenant cache).
 - **Rate-limit changes need a restart.** A limiter partition keeps the `rpm_limit` it was created with.

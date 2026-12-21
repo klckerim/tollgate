@@ -344,7 +344,7 @@ public sealed partial class ChatCompletionHandler(
         BilledTokens? reported = null;
         var body = upstream.Body switch
         {
-            null => ResponseBody.Unreadable,
+            null => result.MissingBody!.Value,
             // A non-2xx body's shape doesn't change the decision; only whether there is one to pass on.
             _ when upstream.StatusCode is < 200 or >= 300 => ResponseBody.Other,
             var bytes => ProviderUsage.TryRead(bytes, out reported) ? ResponseBody.JsonObject : ResponseBody.Other,
@@ -352,7 +352,7 @@ public sealed partial class ChatCompletionHandler(
         var decision = AttemptDecision.ForResponse(upstream.StatusCode, body);
 
         // Upstream bodies are never logged: they can echo request content.
-        if (body == ResponseBody.Unreadable)
+        if (upstream.Body is null)
         {
             LogUpstreamUnreadable(logger, result.Error, target.Provider, upstream.StatusCode);
         }

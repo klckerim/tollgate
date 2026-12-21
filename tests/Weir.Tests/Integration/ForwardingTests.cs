@@ -185,7 +185,9 @@ public sealed class ForwardingTests(PostgresFixture postgres)
     [InlineData(HttpStatusCode.TooManyRequests)]
     [InlineData(HttpStatusCode.RequestTimeout)]
     [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.PaymentRequired)] // our account's state is not the tenant's business
     [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.ProxyAuthenticationRequired)]
     [InlineData(HttpStatusCode.NotFound)]
     [InlineData(HttpStatusCode.Found)]
     public async Task Provider_failure_on_the_only_target_returns_502_upstream_unavailable(HttpStatusCode status)

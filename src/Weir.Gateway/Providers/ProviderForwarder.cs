@@ -35,7 +35,16 @@ public enum AttemptOutcome
 /// <param name="TimedOut">The attempt's own timeout (<c>Weir:Timeouts:AttemptSeconds</c>) fired.</param>
 /// <param name="Error">Why there is no response, or why its body couldn't be read; for logs only.</param>
 public sealed record AttemptResult(
-    AttemptOutcome Outcome, bool RequestSent, UpstreamResponse? Response = null, bool TimedOut = false, Exception? Error = null);
+    AttemptOutcome Outcome, bool RequestSent, UpstreamResponse? Response = null, bool TimedOut = false, Exception? Error = null)
+{
+    /// <summary>
+    /// Why a response has no body: its read failed (an <see cref="Error"/>, the attempt timeout included) or it was
+    /// too large. Null when there is a body, or no response.
+    /// </summary>
+    public ResponseBody? MissingBody => Response is { Body: null }
+        ? Error is null ? ResponseBody.TooLarge : ResponseBody.ReadFailed
+        : null;
+}
 
 /// <summary>
 /// One attempt against one target. Created by <see cref="ProviderForwarder.Prepare"/>; knows whether its body was
@@ -118,9 +127,9 @@ public sealed class ProviderForwarder(
         return result.Outcome switch
         {
             AttemptOutcome.NoResponse => AttemptDecision.ForNoResponse(result.RequestSent).BreakerFailure,
+            // A body's shape never decides a breaker failure; only whether and how it is missing.
             AttemptOutcome.Responded => AttemptDecision.ForResponse(
-                result.Response!.StatusCode,
-                result.Response.Body is null ? ResponseBody.Unreadable : ResponseBody.Other).BreakerFailure,
+                result.Response!.StatusCode, result.MissingBody ?? ResponseBody.Other).BreakerFailure,
             _ => false,
         };
     }
