@@ -1,7 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-21/22 — CI for `c9c8689` confirmed green (run 50891124790, 323/323). Step 6 finished: 6.1 `53edb54`, harness refactor `c4ca559`, 6.2 `4c9390a`, 6.3 `25f2263`, 6.4 `4247932`, review fixes `dc8febe`. 426/426 green. **ADR-0003 is implemented and proven by tests.** Branch `feat/v0`, pushed.
+2026-12-21/22 — CI for `c9c8689` confirmed green (run 50891124790, 323/323). Step 6 finished: 6.1 `53edb54`, harness refactor `c4ca559`, 6.2 `4c9390a`, 6.3 `25f2263`, 6.4 `4247932`, review fixes `dc8febe`, user's review decisions `59788b5` (SPEC v0.7). 441/441 green. **ADR-0003 is implemented and proven by tests; step 6 is closed.** Branch `feat/v0`, pushed. Stopped here on purpose: step 7 starts in a new session.
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -39,6 +39,7 @@
 - Step 6.3 `25f2263` — `Weir:Timeouts` (AttemptSeconds 30, OverallSeconds 60, fractional, validated): attempt timeout (own linked CTS on `TimeProvider`, headers + body) in the forwarder, overall deadline in the handler (502, attempt in flight settled once sent, no further targets). AC 12 (timeout), 12b, 15 (timed-out targets). Mutation-checked.
 - Step 6.4 `4247932` — `Microsoft.Extensions.Http.Resilience` 10.11.1 (MIT): one keyed `ResiliencePipeline<AttemptResult>` per provider with only a circuit breaker around the whole attempt; `ShouldHandle` = the decision table's breaker column; uses the app's `TimeProvider`. `Weir:CircuitBreaker` validated against Polly's limits. Open circuit → skipped (not an attempt, reservation carries over); all skipped → 503 `upstream_circuit_open` + `Retry-After` = BreakSeconds; mixed → 502. AC 13, 13b, half-open probe with the fake clock. Mutation-checked.
 - Step 6 review `dc8febe` — code + security review: no blocking issues, no budget bypass found. Fixed: an attempt started with an already-cancelled token (Polly throws before calling it) was answered as a Weir bug (500) → now `Cancelled` (499/502). Added the review's missing tests: client leaving during the secondary after a billed primary (2 × estimate), billed primary then an open secondary (re-reservation released), failed settle of a billed attempt (counted, fallback still serves), re-reservation after midnight on its own day, `SettleWithoutLogAsync` store tests, and "sent" against a real `SocketsHttpHandler` on loopback (refused → release; reset after the full request → settle). Remaining review points are open questions below.
+- **User decisions (2026-12-22)** → `59788b5`, SPEC v0.7: the three unasked step-6 decisions are approved (body read failing after the status → classified by the status; re-reserve before learning a target is skipped, its 429-instead-of-502/503 edge listed in §12; `fallback_used` only when a later target produced the answer). 402/407 now handled like 401/403 (fallback, breaker failure, `provider_config_error`, never passed through). A 2xx whose body stalls or breaks off counts as a breaker failure (`ResponseBody.TooLarge` vs `ReadFailed`; oversized 2xx still doesn't). Startup rejects `OverallSeconds <= AttemptSeconds`; the deadline tests were reworked for it, and a row-lock test drives the "deadline expires between attempts" branch. §12: the shared breaker is an accepted v0 risk — stated honestly that per-tenant rate limits don't prevent it (5 requests in 30 s are under any RPM limit); v2 idea: cap one tenant's contribution to a breaker. Mutation-checked (2xx stall not counted → 2 red; 402/407 removed → 4 red).
 - Step 1 verification: `scripts/verify.sh full` → format clean, build 0 warnings, 2/2 tests green — locally and in CI (run 50706728500 on `265157e`, success). AC 17 met for pushes; the PR trigger is exercised once a PR is opened.
 
 ## Decisions and gotchas from step 1
@@ -71,6 +72,9 @@
 
 ## In progress
 - Nothing. Working tree clean.
+
+## Rules from the user
+- **Merging to `main` is the user's decision only, at the end of step 9.** Keep working on `feat/v0`; don't open or merge PRs into `main` on your own. (PR #2 was merged by the user on 2026-12-21 at `53edb54`; `main` has step 6.1 at most.)
 
 ## Decided, not yet implemented
 - Process: after each step `scripts/verify.sh full` → commit → push; 3–5 bullets in `.notes/interview-notes.md` (gitignored, never committed). Notes are up to date through 6.4.
@@ -108,15 +112,8 @@
 10. Delivery — 10.1 Dockerfile · 10.2 deploy workflow (OIDC), budget alert, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
-- **From the step 6 reviews — need a decision (each would change SPEC §5.5 or add a rule):**
-  - (MEDIUM, security) **One tenant can open a provider's breaker for everyone:** the breaker is per provider and shared; ~5 requests in 30 s that make the provider time out or 429/5xx open it for 30 s, and repeating keeps the half-open probe failing. Step 7's per-tenant limits shrink but don't remove it. Options: accept and list in SPEC §12 (recommended for v0, with step 7 first), per-(provider, model) breaker, or require failures from ≥ 2 tenants. **Must be decided before deploy.**
-  - (LOW, security) 402 (provider out of credits) and 407 are "any other 4xx": passed through to the tenant without fallback, exposing provider billing state and taking the alias down. Recommendation: treat them like 401/403 (fallback, breaker failure, `provider_config_error`).
-  - (code review) `OverallSeconds ≤ AttemptSeconds` isn't rejected; then a hanging provider is cut by the deadline, which isn't a breaker failure, so the breaker never opens. Recommendation: validate `OverallSeconds > AttemptSeconds`.
-  - (code review) A provider that sends 2xx headers and then stalls/resets in the body settles an estimate and returns 502 every time without counting toward the breaker (the table says 2xx is never a failure). Counting it can't double-bill (the breaker never retries). Recommendation: count it — a new row in SPEC §5.5's table.
-  - (code review) A client cancel counts as a breaker success sample; in half-open a cancelled probe closes the circuit with no evidence of recovery. Fix would need the cancelled outcome to bypass Polly's sampling; otherwise list in SPEC §12.
-  - (security, LOW) Up to `MaxResponseBodyBytes` (16 MiB) ×2–3 transient memory per in-flight request and no cap on concurrent upstream calls until step 7; consider `MaxConnectionsPerServer` or a smaller default.
+- (security, LOW, from the step 6 review) Up to `MaxResponseBodyBytes` (16 MiB) ×2–3 transient memory per in-flight request and no cap on concurrent upstream calls until step 7; consider `MaxConnectionsPerServer` or a smaller default.
 - **From the 5.3 security review, still open:** (c) LOW: no per-tenant concurrency/RPM limit until step 7, and every rejection costs a JSON parse + a log insert. Also not counted by the estimator: legacy `functions` (only `tools`, `response_format` and non-text parts were decided). (a) and (b) were decided → ADR-0003 and the estimator rule.
-- **Step 6 decisions to confirm (made without asking, all err against double billing / under-counting):** (a) a body read that fails after the status arrived is classified by the status — a 2xx with a broken/timed-out body → 502 `upstream_invalid_response`, estimate settled, no fallback (SPEC §5.1/§5.5 clarified); (b) the overall deadline cutting an attempt doesn't count as a breaker failure, and Polly records a client cancel as a success sample (a cancelled half-open probe closes the circuit); (c) a re-reserve happens before Weir learns the next target is skipped, so in that edge case a refused re-reserve answers 429 instead of 503/502; (d) `fallback_used` is true only when a target other than the first produced the answer (2xx, passed-through 4xx or 502 invalid response), not for an all-failed 502.
 - **5.3 trade-off (from code review, kept):** when the DB is down, the 503 still tries its plain log insert, so it can take reserve timeout + log timeout (~10 s). SPEC §5.6 asks for the insert; revisit if it matters.
 - Inject a completion limit when the client sends none? v0: no (SPEC §13); revisit with `estimated_tokens` data.
 - **Step 10 (deploy), from the step 2.2 review:** (a) readiness runs Aspire's `CanConnect` check with Npgsql's default 15 s connect timeout — set probe timeout/threshold above it (or a startup probe) and consider `Timeout=` in the production connection string, so a cold serverless database can wake up (SPEC §9); (b) a permanently failing migration logs a full error every `MigrationRetryDelay` (5 s) forever — decide on backoff with a configurable cap or less frequent logging if it matters for log ingestion cost; (c) `HostOptions.ShutdownTimeout` ≥ 65 s is not set yet; (d) the spoofed `X-Forwarded-For` check (SPEC §9).
