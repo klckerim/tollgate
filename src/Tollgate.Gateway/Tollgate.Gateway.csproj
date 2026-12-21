@@ -4,4 +4,8 @@
     <UserSecretsId>0f17f6fb-9e66-4607-bd0a-ecb3baa4ac28</UserSecretsId>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\Tollgate.ServiceDefaults\Tollgate.ServiceDefaults.csproj" />
+  </ItemGroup>
+
 </Project>

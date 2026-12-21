@@ -1,8 +1,9 @@
 using Tollgate.Gateway.Endpoints;
+using Tollgate.ServiceDefaults;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddHealthChecks();
+builder.AddServiceDefaults();
 
 var app = builder.Build();
 

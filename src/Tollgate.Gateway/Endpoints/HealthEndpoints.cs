@@ -1,11 +1,10 @@
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Tollgate.ServiceDefaults;
 
 namespace Tollgate.Gateway.Endpoints;
 
 public static class HealthEndpoints
 {
-    public const string LiveTag = "live";
-
     /// <summary>
     /// Maps the health endpoints in every environment: Container Apps uses them as probes (SPEC §5.1).
     /// </summary>
@@ -13,7 +12,7 @@ public static class HealthEndpoints
     {
         app.MapHealthChecks("/health/live", new HealthCheckOptions
         {
-            Predicate = check => check.Tags.Contains(LiveTag),
+            Predicate = check => check.Tags.Contains(HealthCheckTags.Live),
         });
 
         return app;

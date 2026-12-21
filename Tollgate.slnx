@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Tollgate.Gateway/Tollgate.Gateway.csproj" />
+    <Project Path="src/Tollgate.ServiceDefaults/Tollgate.ServiceDefaults.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Tollgate.Tests/Tollgate.Tests.csproj" />
