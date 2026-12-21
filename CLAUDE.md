@@ -28,7 +28,7 @@ Read these before working:
     dotnet run -v q --project src/Weir.Gateway -- tenants create --name demo --daily-limit 200000 --rpm 60 --aliases mock
   ```
   - Also `tenants deactivate --name <name>` and `tenants list`. Aliases must exist in `Weir:Aliases`; in Development, `appsettings.Development.json` defines the `mock` alias (MockProvider, step 9). stdout carries only the new key (`-v q` keeps `dotnet run`'s banner off stdout, so `KEY=$(…)` works); messages go to stderr; exit codes 0 ok, 1 failed, 2 bad arguments. The CLI never migrates: start the gateway once first. Keep `aspire.cli@<version>` in step with the Aspire packages.
-  - The gateway's `launchSettings.json` sets `ASPNETCORE_ENVIRONMENT=Development`, so `dotnet run` also reads its user-secrets (e.g. `ConnectionStrings:weir`).
+  - The gateway's `launchSettings.json` sets `ASPNETCORE_ENVIRONMENT=Development`, so `dotnet run` also reads its user-secrets (e.g. `ConnectionStrings:weir`). The AppHost starts the gateway with the same launch profile, so under the AppHost it reads them too (provider keys `Weir:Providers:<name>:ApiKey`), even though the AppHost itself runs as `Production`.
 - Format check: `dotnet format --verify-no-changes`
 - Add a migration: `dotnet tool restore` once, then `dotnet ef migrations add <Name> --project src/Weir.Gateway --output-dir Data/Migrations`. `Migrations_are_up_to_date_with_the_model` fails if the model changes without one.
 
@@ -70,6 +70,7 @@ Read these before working:
 - Integration tests: `WebApplicationFactory` + Testcontainers PostgreSQL + in-process fake providers (a stub `HttpMessageHandler` per provider name that records requests and returns scripted responses). The MockProvider app is for local runs, demos and k6 — not for tests.
 - Budget tests, especially concurrency (criterion 8) and day rollover (criterion 9), run against real PostgreSQL. Never an in-memory database.
 - Tests set small timeouts and breaker thresholds through configuration; no test should wait more than a few seconds.
+- Flaky tests are bugs: fix the root cause, never retry or skip.
 - Unit tests for pure logic: estimator, key hashing, pricing, the fallback decision table.
 
 ## Definition of done (every step)
