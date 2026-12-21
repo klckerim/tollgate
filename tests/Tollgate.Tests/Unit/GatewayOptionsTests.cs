@@ -39,6 +39,22 @@ public sealed class GatewayOptionsTests
         AssertFails(options, "Tollgate:Providers:primary:BaseUrl");
     }
 
+    [Theory]
+    [InlineData("http://provider.example/v1", "key", false)]
+    [InlineData("http://localhost:8080/v1", "key", true)]
+    [InlineData("http://127.0.0.1:8080/v1", "key", true)]
+    [InlineData("http://mockprovider/v1", null, true)]
+    [InlineData("https://provider.example/v1", "key", true)]
+    public void Provider_key_is_only_sent_over_https_or_to_loopback(string baseUrl, string? apiKey, bool valid)
+    {
+        var options = ValidOptions();
+        options.Providers["primary"] = new ProviderOptions { BaseUrl = baseUrl, ApiKey = apiKey };
+
+        var result = new GatewayOptionsValidator().Validate(null, options);
+
+        Assert.Equal(valid, result.Succeeded);
+    }
+
     [Fact]
     public void Alias_target_must_name_a_configured_provider()
     {
@@ -66,13 +82,24 @@ public sealed class GatewayOptionsTests
         AssertFails(options, "Tollgate:Aliases:empty needs at least one target");
     }
 
-    [Fact]
-    public void Max_request_body_must_be_positive()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(30_000_001)]
+    public void Max_request_body_must_be_within_kestrels_limit(long bytes)
     {
         var options = ValidOptions();
-        options.MaxRequestBodyBytes = 0;
+        options.MaxRequestBodyBytes = bytes;
 
         AssertFails(options, "MaxRequestBodyBytes");
+    }
+
+    [Fact]
+    public void Max_response_body_must_be_positive()
+    {
+        var options = ValidOptions();
+        options.MaxResponseBodyBytes = 0;
+
+        AssertFails(options, "MaxResponseBodyBytes");
     }
 
     [Fact]

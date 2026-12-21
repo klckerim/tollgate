@@ -1,7 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-21 — SPEC review (→ v0.3), v0 plan, step 1 (scaffold), step 2 (data: schema, startup migrations, readiness, AppHost, API keys, tenants CLI) done. CI with the Aspire bundle: ~13 s on a cache miss, ~3 s from cache. Branch: `feat/v0`, pushed.
+2026-12-21 — SPEC review (→ v0.3), v0 plan, step 1 (scaffold), step 2 (data) and step 3 (auth) done; step 4 up to 4.3 (forwarding to a single target) done. Stopped before 4.4 (needs real model ids, prices and provider keys). CI with the Aspire bundle: ~13 s on a cache miss, ~3 s from cache. Branch: `feat/v0`, pushed.
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -15,6 +15,12 @@
 - Step 2.2 — `builder.AddData()`: Aspire Npgsql EF client (`ConnectionStrings:tollgate`, EF retries off), fail fast without a connection string, `DatabaseMigrationService` migrates in the background and retries every `Database:MigrationRetryDelay` (5 s), `/health/ready` = all checks (DB + migrations). `TollgateAppFactory` for in-memory hosting (environment `Testing`, so no user-secrets). AppHost (Aspire 17.0.2): PostgreSQL 17 with a data volume + gateway, waits for the DB, readiness health check. Checked by hand: AppHost run → gateway `/health/ready` 200, `InitialSchema` applied. 16/16 tests green.
 - Step 2.3 — `Auth/ApiKeys`: `Generate()` (`tg_` + 32 URL-safe base64 chars from 24 CSPRNG bytes), `Hash()` (SHA-256 of the whole key, UTF-8), 8-char display prefix. `NewApiKey` leaves the key out of `ToString()` and JSON. Unit tests incl. a known-answer SHA-256 vector; redaction test mutation-checked. Security review: no blocking issues. 22/22 tests green.
 - Step 2.4 — `Cli/TenantsCli`: `tenants create|deactivate|list`, dispatched from `Program.cs` when the first argument is `tenants`. Same configuration sources as the gateway; all argument and alias validation before connecting; refuses to run with pending migrations; one-line errors for unreachable DB, auth failure, bad connection string, Ctrl+C. Insert runs with `CancellationToken.None` so a cancelled create can't leave a tenant whose key was never shown. Hand-written `FakeTimeProvider` (fixed clock; extend in 3.1). Code + security review applied. Manual `dotnet run -- tenants …` smoke test against real PostgreSQL. 49/49 tests green.
+- Local dev: AppHost PostgreSQL on `localhost:55432` with a persisted generated password (`aspire secret get … --environment Production`), gateway `launchSettings.json` (Development), CLAUDE.md command to create a tenant locally (`5baaaf0`).
+- Step 3.1 `79633df` — bearer-key auth handler (401 `invalid_api_key`, 503 `service_unavailable` on a DB failure during a cache miss), `TenantCache` (positive 60 s, separate size-limited negative cache, hash-keyed, `TimeProvider` clock), malformed keys rejected before lookup, OpenAI error helper, `GET /v1/models` (moved here from 3.2: auth needs an endpoint to test).
+- Step 3.2 `db030a7` — tenant lookup timeout (2 s, fails closed), OpenAI-shaped 500 handler, fallback authorization policy, cache behaviour tests (TTLs with a fake clock, negative-cache limit, DB down).
+- Step 4.1 `26a33d2` — `GatewayOptions` + startup validation, `AliasCatalog`, BaseUrl normalization; appsettings has the SPEC base URLs (no keys, no aliases); Development has a `mock` provider/alias.
+- Step 4.2 `1080a52` — body limit (413, Content-Length and chunked), JSON validation (400), `stream: true` (400), 404/403 alias checks.
+- Step 4.3 — named HttpClient per provider (no client timeout, no redirects, decompression, no cookies, response cap `MaxResponseBodyBytes`), header allow-lists both ways, model rewrite, `x-tollgate-*` headers, first target only: failures → 502 `upstream_unavailable`, other 4xx passed through (non-JSON wrapped as `upstream_client_error`). Review fixes: https required for providers with a key (except loopback), duplicate JSON keys and non-boolean `stream` → 400. 135/135 tests green.
 - Step 1 verification: `scripts/verify.sh full` → format clean, build 0 warnings, 2/2 tests green — locally and in CI (run 50706728500 on `265157e`, success). AC 17 met for pushes; the PR trigger is exercised once a PR is opened.
 
 ## Decisions and gotchas from step 1
@@ -41,8 +47,8 @@
 - Nothing.
 
 ## Next step
-- Step 3.1: auth handler, OpenAI-shaped 401, tenant cache (positive + bounded negative), extend `FakeTimeProvider` with `Advance` (AC 1).
-- For step 3.1 (from the 2.3 security review): look tenants up with `WHERE key_hash = @hash` on the unique index, never compare keys in application code. Rejecting bearer values that don't match `^tg_[A-Za-z0-9_-]{32}$` before hashing is optional hardening.
+- Step 4.4 (needs the user): real model ids and prices for Groq (primary) and Gemini (secondary), the `fast` / `writer` aliases in `appsettings.json`, provider keys in user-secrets (`Tollgate:Providers:primary:ApiKey`, `…:secondary:ApiKey`), then a manual smoke test against both providers.
+- Then step 5.1 (estimator).
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
 1. Scaffold — 1.1 repo plumbing + Gateway + Tests + `/health/live` (+ `UserSecretsId`) · 1.2 ServiceDefaults without the standard resilience handler · 1.3 CI workflow (AC 17)
@@ -57,6 +63,7 @@
 10. Delivery — 10.1 Dockerfile · 10.2 deploy workflow (OIDC), budget alert, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
+- `Tollgate:MaxResponseBodyBytes` (16 MiB) was added in 4.3 from the security review; not in SPEC §5.5's config listing yet — add it there when SPEC is next edited.
 - **Pre-auth limiter (from the 3.1 security review, not in SPEC):** a flood of unique, well-formed random keys costs one DB query each (the negative cache only helps for repeated keys). Mitigated in 3.2 by `TenantCache:LookupTimeoutSeconds` (2 s, fails closed). Options: a per-IP limiter in front of authentication in step 7, or accept for v0 and list it in §12. Concurrent misses for the same hash are not coalesced (low value: keys are random).
 - **Step 5.6 (concurrency, AC 8): connection limits.** The test fires 10×N parallel requests. Test connections have pooling off (`PostgresFixture`) and PostgreSQL's default `max_connections` is 100. The test must fail because of budget logic, never because of the connection limit. Options: keep pooling on for the gateway's own connections in tests, or raise `max_connections` on the test container. Decide in step 5.
 - Inject a completion limit when the client sends none? v0: no (SPEC §13); revisit with `estimated_tokens` data.

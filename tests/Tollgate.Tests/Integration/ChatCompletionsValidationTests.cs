@@ -21,6 +21,7 @@ public sealed class ChatCompletionsValidationTests(PostgresFixture postgres)
         using var response = await gateway.PostAsync($$"""{"model":"nope","messages":{{ValidMessages}}}""");
 
         await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.NotFound, "not_found_error", "model_not_found");
+        gateway.AssertNoUpstreamCalls();
     }
 
     [Fact]
@@ -31,6 +32,7 @@ public sealed class ChatCompletionsValidationTests(PostgresFixture postgres)
         using var response = await gateway.PostAsync($$"""{"model":"smart","messages":{{ValidMessages}}}""");
 
         await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.Forbidden, "permission_error", "model_not_allowed");
+        gateway.AssertNoUpstreamCalls();
     }
 
     [Theory]
@@ -43,6 +45,10 @@ public sealed class ChatCompletionsValidationTests(PostgresFixture postgres)
     [InlineData("""{"model":"fast"}""")]
     [InlineData("""{"model":"fast","messages":"hi"}""")]
     [InlineData("""{"model":"fast","messages":[]}""")]
+    [InlineData("""{"model":null,"messages":[{"role":"user","content":"hi"}]}""")]
+    [InlineData("""{"model":"fast","model":"smart","messages":[{"role":"user","content":"hi"}]}""")]
+    [InlineData("""{"model":"fast","messages":[{"role":"user","content":"hi"}],"stream":"true"}""")]
+    [InlineData("""{"model":"fast","messages":[{"role":"user","content":"hi"}],"stream":1}""")]
     public async Task Malformed_request_returns_400_invalid_request(string body)
     {
         await using var gateway = await StartAsync();
@@ -50,6 +56,7 @@ public sealed class ChatCompletionsValidationTests(PostgresFixture postgres)
         using var response = await gateway.PostAsync(body);
 
         await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadRequest, "invalid_request_error", "invalid_request");
+        gateway.AssertNoUpstreamCalls();
     }
 
     [Fact]
@@ -63,14 +70,16 @@ public sealed class ChatCompletionsValidationTests(PostgresFixture postgres)
             response, HttpStatusCode.BadRequest, "invalid_request_error", "stream_not_supported");
     }
 
-    [Fact]
-    public async Task Stream_false_passes_validation()
+    [Theory]
+    [InlineData("false")]
+    [InlineData("null")]
+    public async Task Stream_false_or_null_passes_validation(string stream)
     {
         await using var gateway = await StartAsync();
 
-        using var response = await gateway.PostAsync($$"""{"model":"fast","messages":{{ValidMessages}},"stream":false}""");
+        using var response = await gateway.PostAsync($$"""{"model":"fast","messages":{{ValidMessages}},"stream":{{stream}}}""");
 
-        Assert.NotEqual(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
     [Theory]
@@ -97,8 +106,7 @@ public sealed class ChatCompletionsValidationTests(PostgresFixture postgres)
 
         using var response = await gateway.PostAsync(body, chunked);
 
-        Assert.NotEqual(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
-        Assert.NotEqual(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
     private async Task<Gateway> StartAsync(string[]? allowedAliases = null, long? maxBodyBytes = null)
@@ -111,12 +119,17 @@ public sealed class ChatCompletionsValidationTests(PostgresFixture postgres)
             settings["Tollgate:MaxRequestBodyBytes"] = maxBodyBytes.Value.ToString(CultureInfo.InvariantCulture);
         }
 
-        var app = new TollgateAppFactory(connectionString, settings);
-        return new Gateway(app, AuthenticationTests.ClientWithKey(app, key));
+        // Valid requests are forwarded: answer them in-process, never over the network.
+        var providers = new Dictionary<string, FakeProvider> { ["primary"] = new(), ["secondary"] = new() };
+        var app = new TollgateAppFactory(connectionString, settings, providers: providers);
+        return new Gateway(app, AuthenticationTests.ClientWithKey(app, key), providers.Values);
     }
 
-    private sealed class Gateway(TollgateAppFactory app, HttpClient client) : IAsyncDisposable
+    private sealed class Gateway(TollgateAppFactory app, HttpClient client, IEnumerable<FakeProvider> providers)
+        : IAsyncDisposable
     {
+        public void AssertNoUpstreamCalls() => Assert.All(providers, provider => Assert.Empty(provider.Requests));
+
         public async Task<HttpResponseMessage> PostAsync(string body, bool chunked = false)
         {
             var bytes = Encoding.UTF8.GetBytes(body);

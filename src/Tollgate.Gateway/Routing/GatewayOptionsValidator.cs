@@ -5,6 +5,9 @@ namespace Tollgate.Gateway.Routing;
 /// <summary>Checked at startup: a gateway with a broken route table must not start.</summary>
 public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
 {
+    /// <summary>Kestrel's default <c>MaxRequestBodySize</c>; above it Kestrel rejects the body before Tollgate sees it.</summary>
+    private const long KestrelMaxRequestBodyBytes = 30_000_000;
+
     public ValidateOptionsResult Validate(string? name, GatewayOptions options)
     {
         var errors = new List<string>();
@@ -15,6 +18,10 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
                 || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
             {
                 errors.Add($"Tollgate:Providers:{provider}:BaseUrl must be an absolute http(s) URL.");
+            }
+            else if (uri.Scheme == Uri.UriSchemeHttp && !string.IsNullOrEmpty(settings.ApiKey) && !uri.IsLoopback)
+            {
+                errors.Add($"Tollgate:Providers:{provider}:BaseUrl must use https: the provider has an API key.");
             }
         }
 
@@ -39,9 +46,14 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
             }
         }
 
-        if (options.MaxRequestBodyBytes <= 0)
+        if (options.MaxRequestBodyBytes is <= 0 or > KestrelMaxRequestBodyBytes)
         {
-            errors.Add("Tollgate:MaxRequestBodyBytes must be positive.");
+            errors.Add($"Tollgate:MaxRequestBodyBytes must be between 1 and {KestrelMaxRequestBodyBytes} (Kestrel's limit).");
+        }
+
+        if (options.MaxResponseBodyBytes is <= 0 or > int.MaxValue)
+        {
+            errors.Add("Tollgate:MaxResponseBodyBytes must be between 1 and 2147483647.");
         }
 
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);

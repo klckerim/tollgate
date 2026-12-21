@@ -4,18 +4,21 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Tollgate.Gateway.Data;
+using Tollgate.Gateway.Providers;
 
 namespace Tollgate.Tests.Infrastructure;
 
 /// <summary>
 /// Hosts the gateway in memory against the given database. Pass <see cref="UnreachableDatabase"/> for tests that
 /// don't need one, or null to leave the connection string unset. <paramref name="settings"/> are configuration
-/// overrides; <paramref name="timeProvider"/> replaces the app's clock.
+/// overrides; <paramref name="timeProvider"/> replaces the app's clock; <paramref name="providers"/> replaces the
+/// network handler of each named provider client, so no request leaves the process.
 /// </summary>
 public sealed class TollgateAppFactory(
     string? connectionString,
     IReadOnlyDictionary<string, string?>? settings = null,
-    TimeProvider? timeProvider = null) : WebApplicationFactory<Program>
+    TimeProvider? timeProvider = null,
+    IReadOnlyDictionary<string, FakeProvider>? providers = null) : WebApplicationFactory<Program>
 {
     /// <summary>Nothing listens on port 1, so connecting fails at once.</summary>
     public const string UnreachableDatabase = "Host=127.0.0.1;Port=1;Database=none;Username=none;Password=none;Timeout=1";
@@ -34,10 +37,21 @@ public sealed class TollgateAppFactory(
             builder.UseSetting(key, value);
         }
 
-        if (timeProvider is not null)
+        builder.ConfigureTestServices(services =>
         {
-            builder.ConfigureTestServices(services => services.AddSingleton(timeProvider));
-        }
+            if (timeProvider is not null)
+            {
+                services.AddSingleton(timeProvider);
+            }
+
+            foreach (var (name, provider) in providers ?? new Dictionary<string, FakeProvider>())
+            {
+                services.AddHttpClient(ProviderClients.ClientName(name))
+                    .ConfigurePrimaryHttpMessageHandler(() => provider)
+                    // The fake is shared by the test; don't let the factory dispose it with a handler rotation.
+                    .SetHandlerLifetime(Timeout.InfiniteTimeSpan);
+            }
+        });
     }
 
     /// <summary>Creates a client once <c>/health/ready</c> reports healthy (migrations applied).</summary>

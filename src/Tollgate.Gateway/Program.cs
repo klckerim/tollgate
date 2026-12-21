@@ -2,6 +2,7 @@ using Tollgate.Gateway.Auth;
 using Tollgate.Gateway.Cli;
 using Tollgate.Gateway.Data;
 using Tollgate.Gateway.Endpoints;
+using Tollgate.Gateway.Providers;
 using Tollgate.Gateway.Routing;
 using Tollgate.ServiceDefaults;
 
@@ -16,6 +17,7 @@ builder.AddServiceDefaults();
 builder.AddData();
 builder.AddAuth();
 builder.AddAliasRouting();
+builder.AddProviderClients();
 
 var app = builder.Build();
 

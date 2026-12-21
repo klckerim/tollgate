@@ -2,8 +2,8 @@ namespace Tollgate.Tests.Infrastructure;
 
 public static class TestSettings
 {
-    public const string PrimaryBaseUrl = "http://primary.test/v1";
-    public const string SecondaryBaseUrl = "http://secondary.test/openai/";
+    public const string PrimaryBaseUrl = "https://primary.test/v1";
+    public const string SecondaryBaseUrl = "https://secondary.test/openai/";
 
     /// <summary>
     /// Two fake providers and three aliases: <c>fast</c> (primary, then secondary), <c>writer</c> (primary) and

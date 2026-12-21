@@ -12,8 +12,13 @@ public sealed class GatewayOptions
     /// <summary>Alias → targets in fallback order.</summary>
     public Dictionary<string, List<AliasTarget>> Aliases { get; set; } = new(StringComparer.Ordinal);
 
-    /// <summary>Larger request bodies get a 413 (SPEC §5.1).</summary>
+    /// <summary>Larger request bodies get a 413 (SPEC §5.1). At most Kestrel's own limit (30,000,000 bytes).</summary>
     public long MaxRequestBodyBytes { get; set; } = 4 * 1024 * 1024;
+
+    /// <summary>
+    /// Larger (decompressed) provider responses fail the attempt, so a misbehaving provider can't exhaust memory.
+    /// </summary>
+    public long MaxResponseBodyBytes { get; set; } = 16 * 1024 * 1024;
 }
 
 public sealed class AliasTarget

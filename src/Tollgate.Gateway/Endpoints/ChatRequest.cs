@@ -27,7 +27,8 @@ public sealed class ChatRequest
         JsonNode? root;
         try
         {
-            root = JsonNode.Parse(utf8Json.Span);
+            // Duplicate keys are rejected: `{"model":"a","model":"b"}` must not mean different things to different parsers.
+            root = JsonNode.Parse(utf8Json.Span, documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false });
         }
         catch (JsonException)
         {
@@ -55,7 +56,14 @@ public sealed class ChatRequest
             return false;
         }
 
-        if (body["stream"] is JsonValue stream && stream.TryGetValue(out bool streaming) && streaming)
+        bool streaming = false;
+        if (body["stream"] is { } stream && !(stream is JsonValue value && value.TryGetValue(out streaming)))
+        {
+            error = InvalidRequest("'stream' must be a boolean.");
+            return false;
+        }
+
+        if (streaming)
         {
             error = OpenAiErrors.Result(
                 StatusCodes.Status400BadRequest, "invalid_request_error", "stream_not_supported",
