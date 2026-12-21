@@ -1,18 +1,30 @@
 # Progress
 
 ## Last session
-2026-12-21 — SPEC review and v0 plan. No code yet. Branch: `feat/v0`.
+2026-12-21 — SPEC review (→ v0.3), v0 plan, step 1 (scaffold) done. Branch: `feat/v0`, pushed.
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
 - SPEC review → SPEC v0.3 (budget reserve as one statement, 503/413/500 error cases, breaker counts 401/403 but not 404, no fallback on a broken 2xx body, bounded negative key cache, no log row for rate-limited requests, shutdown/probe notes, providers chosen). CLAUDE.md: `xunit.runner.visualstudio` allowed; `CancellationToken.None` exception for settle/release/log.
+- Step 1 — scaffold (AC 17):
+  - 1.1 `2f43b24` solution (`Tollgate.slnx`), `global.json`, central packages, warnings as errors, `.editorconfig`, Gateway with `/health/live`, xUnit v3 test project, `scripts/verify.sh`.
+  - 1.2 `465b453` hand-written `Tollgate.ServiceDefaults` (OpenTelemetry + liveness check) **without** the standard resilience handler; regression test `Http_clients_do_not_retry_failed_requests` (mutation-checked: with the handler it sees 4 calls and fails).
+  - 1.3 `265157e` GitHub Actions CI running `scripts/verify.sh full`.
+- Verification: `scripts/verify.sh full` → format clean, build 0 warnings, 2/2 tests green — locally and in CI (run 50706728500 on `265157e`, success). AC 17 met for pushes; the PR trigger is exercised once a PR is opened.
+
+## Decisions and gotchas from step 1
+- **`dotnet test` runs on Microsoft.Testing.Platform** (`global.json` → `"test": {"runner": "Microsoft.Testing.Platform"}`). xunit.v3 4.x is MTP-based and the .NET 10 SDK refuses to run MTP projects through VSTest. Consequence: use `dotnet test --solution Tollgate.slnx` / `--project …`, not a positional path; filters use MTP syntax. `xunit.runner.visualstudio` and `Microsoft.NET.Test.Sdk` stay referenced for IDE test explorers.
+- .NET 10 makes the top-level `Program` public automatically; no `public partial class Program` needed for `WebApplicationFactory<Program>`.
+- xUnit v3 analyzers require passing `TestContext.Current.CancellationToken` (warnings are errors).
+- The generated `.editorconfig` was changed to `insert_final_newline = true` and no blank line between using groups.
+- Package versions: OpenTelemetry 1.22.0, Mvc.Testing 10.0.16, xunit.v3 4.0.4. `Microsoft.Extensions.Http.Resilience` latest 10.x is 10.11.1 (for step 6).
+- Aspire templates are not installed; ServiceDefaults is hand-written. AppHost (step 2.2) needs the `Aspire.AppHost.Sdk` — check its current version then.
 
 ## In progress
 - Nothing.
 
 ## Next step
-- Waiting for .NET 10 SDK (installed by Kerim via the official Arm64 .pkg). No build/test until he confirms.
-- Then step 1.1 of the v0 plan below.
+- Step 2.1: entities, `TollgateDbContext`, initial migration, Testcontainers fixture (Docker must be running).
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
 1. Scaffold — 1.1 repo plumbing + Gateway + Tests + `/health/live` (+ `UserSecretsId`) · 1.2 ServiceDefaults without the standard resilience handler · 1.3 CI workflow (AC 17)
