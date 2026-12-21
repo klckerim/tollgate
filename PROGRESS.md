@@ -1,7 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-21 — SPEC review (→ v0.3), v0 plan, step 1 (scaffold), step 2 (data) and step 3 (auth) done; step 4 up to 4.3 (forwarding to a single target) done. Stopped before 4.4 (needs real model ids, prices and provider keys). CI with the Aspire bundle: ~13 s on a cache miss, ~3 s from cache. Branch: `feat/v0`, pushed.
+2026-12-21 — SPEC review (→ v0.3), v0 plan, steps 1–3 done, step 4 up to 4.3 done (forwarding to the alias's first target). Stopped on purpose before 4.4: it needs real model ids, prices and provider keys from the user. Branch `feat/v0`, last commit `672aa41`, pushed; CI green on every commit through `672aa41`. CI with the Aspire bundle: ~13 s on a cache miss, ~3 s from cache. 135/135 tests green locally.
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -20,7 +20,7 @@
 - Step 3.2 `db030a7` — tenant lookup timeout (2 s, fails closed), OpenAI-shaped 500 handler, fallback authorization policy, cache behaviour tests (TTLs with a fake clock, negative-cache limit, DB down).
 - Step 4.1 `26a33d2` — `GatewayOptions` + startup validation, `AliasCatalog`, BaseUrl normalization; appsettings has the SPEC base URLs (no keys, no aliases); Development has a `mock` provider/alias.
 - Step 4.2 `1080a52` — body limit (413, Content-Length and chunked), JSON validation (400), `stream: true` (400), 404/403 alias checks.
-- Step 4.3 — named HttpClient per provider (no client timeout, no redirects, decompression, no cookies, response cap `MaxResponseBodyBytes`), header allow-lists both ways, model rewrite, `x-tollgate-*` headers, first target only: failures → 502 `upstream_unavailable`, other 4xx passed through (non-JSON wrapped as `upstream_client_error`). Review fixes: https required for providers with a key (except loopback), duplicate JSON keys and non-boolean `stream` → 400. 135/135 tests green.
+- Step 4.3 `672aa41` — named HttpClient per provider (no client timeout, no redirects, decompression, no cookies, response cap `MaxResponseBodyBytes`), header allow-lists both ways, model rewrite, `x-tollgate-*` headers, first target only: failures → 502 `upstream_unavailable`, other 4xx passed through (non-JSON wrapped as `upstream_client_error`). Review fixes: https required for providers with a key (except loopback), duplicate JSON keys and non-boolean `stream` → 400. 135/135 tests green.
 - Step 1 verification: `scripts/verify.sh full` → format clean, build 0 warnings, 2/2 tests green — locally and in CI (run 50706728500 on `265157e`, success). AC 17 met for pushes; the PR trigger is exercised once a PR is opened.
 
 ## Decisions and gotchas from step 1
@@ -39,15 +39,32 @@
 
 ## Decisions and gotchas from step 2.2
 - **Aspire 17** (17.0.2 matches Npgsql EF 10.0.4): C# AppHosts no longer use `Aspire.AppHost.Sdk`; they are `Microsoft.NET.Sdk` + `Aspire.Hosting.AppHost` + `Aspire.Hosting.Dotnet`, and projects are added with `AddDotnetProject(name, path)`. Building one requires the Aspire CLI bundle (DCP + dashboard) in `~/.aspire`; the build's auto-setup has a 120 s timeout that a slow network exceeds (it took ~4 min here), so `scripts/verify.sh` installs it first. `dotnet run` on the AppHost goes through the Aspire CLI and wrote `src/Tollgate.AppHost/aspire.config.json` (committed).
-- The gateway has no `launchSettings.json`, so the AppHost declares its HTTP endpoint (`WithHttpEndpoint()`); without it `WithHttpHealthCheck` throws at startup.
+- The AppHost's gateway endpoint comes from the gateway's `launchSettings.json` (added in `5baaaf0`); without any endpoint `WithHttpHealthCheck` throws at startup.
 - Migrations run in a `BackgroundService`, not before `app.Run()`: a cold serverless database must not block the liveness probe. A migration that keeps failing keeps readiness at 503 and logs an error on every retry.
 - No automated AppHost test (`Aspire.Hosting.Testing` isn't on the allowed list); the AppHost is checked by hand.
 
+## Decisions and gotchas from steps 3–4
+- Local dev: the AppHost runs as `Production`, so its persisted PostgreSQL password is under the Production secrets: `aspire secret get … --environment Production`. Not switched to Development because the existing data volume was initialized with that password. `dotnet run -v q` keeps the launch-settings banner off stdout so `KEY=$(…)` captures only the key.
+- EF wraps transient DB errors in `InvalidOperationException` even with retries off; `DatabaseFailures.IsDatabaseFailure` unwraps it (auth → 503, CLI → one-line error).
+- Auth: malformed keys never reach the DB; DB failure on a cache miss → 503, never 401 (fail closed but honest). Tenant changes (deactivate) take effect within the positive-cache TTL (60 s).
+- Forwarding (ADR-0001): a new `HttpRequestMessage` per attempt, headers allow-listed both ways, body parsed as `JsonNode` with only `model` rewritten (semantically equal, not byte-identical). One `SocketsHttpHandler` serves all tenants → `UseCookies = false`.
+- Pass-through rule until step 6: 2xx and 4xx except 401/403/404/408/429 go to the client unchanged; everything else → 502 `upstream_unavailable`. Step 6 replaces this with the fallback decision table.
+- Tests: the validation tests also need fake providers once forwarding exists (otherwise a real DNS lookup to `primary.test`). Test provider URLs are `https://` because a provider with a key must use https.
+
 ## In progress
-- Nothing.
+- Nothing. Working tree clean.
+
+## Decided, not yet implemented
+- **Step 4.4 scope (agreed):** the user picks model ids and prices for Groq (primary) and Gemini (secondary) and the `fast` / `writer` alias targets; the user sets the provider keys in user-secrets themselves (Claude never sees them); then a manual smoke test against both providers.
+- **Step 5.6 requirement (from the user):** the concurrency test must fail only because of budget logic, never because of PostgreSQL's connection limit. How (gateway pooling on in tests vs. higher `max_connections` on the test container) is decided in step 5.
+- Process: after each step `scripts/verify.sh full` → commit → push; 3–5 bullets in `.notes/interview-notes.md` (gitignored, never committed). Notes are up to date through 4.3.
+
+## Awaiting the user's decision (asked in the 4.3 report)
+- **SPEC additions from 3.x–4.x (reported, not yet approved):** `Tollgate:TenantCache:LookupTimeoutSeconds` (2 s), `Tollgate:MaxResponseBodyBytes` (16 MiB), "a provider with an API key must use https (loopback excepted)", and the Development-only `mock` alias. Recommendation: keep all of them and add them to SPEC §5.5 / §5.1 in one docs commit.
+- **Pre-auth per-IP limiter:** recommendation is to add it in step 7 with rate limiting (see open questions).
 
 ## Next step
-- Step 4.4 (needs the user): real model ids and prices for Groq (primary) and Gemini (secondary), the `fast` / `writer` aliases in `appsettings.json`, provider keys in user-secrets (`Tollgate:Providers:primary:ApiKey`, `…:secondary:ApiKey`), then a manual smoke test against both providers.
+- Get the user's answers above, then step 4.4 (needs the user): real model ids and prices for Groq (primary) and Gemini (secondary), the `fast` / `writer` aliases in `appsettings.json`, provider keys in user-secrets (`Tollgate:Providers:primary:ApiKey`, `…:secondary:ApiKey`), then a manual smoke test against both providers.
 - Then step 5.1 (estimator).
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
@@ -63,9 +80,7 @@
 10. Delivery — 10.1 Dockerfile · 10.2 deploy workflow (OIDC), budget alert, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
-- `Tollgate:MaxResponseBodyBytes` (16 MiB) was added in 4.3 from the security review; not in SPEC §5.5's config listing yet — add it there when SPEC is next edited.
 - **Pre-auth limiter (from the 3.1 security review, not in SPEC):** a flood of unique, well-formed random keys costs one DB query each (the negative cache only helps for repeated keys). Mitigated in 3.2 by `TenantCache:LookupTimeoutSeconds` (2 s, fails closed). Options: a per-IP limiter in front of authentication in step 7, or accept for v0 and list it in §12. Concurrent misses for the same hash are not coalesced (low value: keys are random).
 - **Step 5.6 (concurrency, AC 8): connection limits.** The test fires 10×N parallel requests. Test connections have pooling off (`PostgresFixture`) and PostgreSQL's default `max_connections` is 100. The test must fail because of budget logic, never because of the connection limit. Options: keep pooling on for the gateway's own connections in tests, or raise `max_connections` on the test container. Decide in step 5.
 - Inject a completion limit when the client sends none? v0: no (SPEC §13); revisit with `estimated_tokens` data.
-- Model ids and prices for Groq and Gemini — set together in step 4.4.
 - **Step 10 (deploy), from the step 2.2 review:** (a) readiness runs Aspire's `CanConnect` check with Npgsql's default 15 s connect timeout — set probe timeout/threshold above it (or a startup probe) and consider `Timeout=` in the production connection string, so a cold serverless database can wake up (SPEC §9); (b) a permanently failing migration logs a full error every `MigrationRetryDelay` (5 s) forever — decide on backoff with a configurable cap or less frequent logging if it matters for log ingestion cost; (c) `HostOptions.ShutdownTimeout` ≥ 65 s is not set yet.
