@@ -180,6 +180,66 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         Assert.Equal(502, Assert.Single(await gateway.LogRowsAsync()).StatusCode);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Parallel_burst_admits_exactly_the_requests_that_fit_the_budget(bool firstTrafficOfTheDay)
+    {
+        const int Fit = 5;
+        const int Burst = 10 * Fit;
+        var primary = new FakeProvider();
+        await using var gateway = await StartAsync(primary, maxPoolSize: 20);
+        using var settleFailures = new CounterRecorder(gateway.Services, WeirMetrics.MeterName, "weir.settle.failures");
+
+        // The budget fits exactly Fit requests at the app's own estimate, and the provider bills exactly the estimate.
+        var estimate = gateway.Estimate(RequestBody);
+        await gateway.ExecuteAsync($"UPDATE tenants SET daily_token_limit = {Fit * estimate}");
+        if (!firstTrafficOfTheDay)
+        {
+            await gateway.SeedUsageAsync(used: 0);
+        }
+
+        var completion = $$$"""{"choices":[],"usage":{"prompt_tokens":{{{estimate}}},"completion_tokens":0,"total_tokens":{{{estimate}}}}}""";
+        primary.RespondWith(async (_, cancellationToken) =>
+        {
+            // Hold each admitted request a moment, so reservations overlap instead of settling one by one.
+            await Task.Delay(TimeSpan.FromMilliseconds(50), cancellationToken);
+            return FakeProvider.Json(HttpStatusCode.OK, completion);
+        });
+
+        using var go = new SemaphoreSlim(0);
+        var requests = Enumerable.Range(0, Burst).Select(_ => Task.Run(async () =>
+        {
+            await go.WaitAsync(CancellationToken);
+            return await gateway.PostAsync();
+        })).ToArray();
+        go.Release(Burst);
+        var responses = await Task.WhenAll(requests);
+
+        try
+        {
+            Assert.Equal(Fit, responses.Count(r => r.StatusCode == HttpStatusCode.OK));
+            foreach (var response in responses.Where(r => r.StatusCode != HttpStatusCode.OK))
+            {
+                await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.TooManyRequests, "rate_limit_error", "budget_exceeded");
+            }
+        }
+        finally
+        {
+            foreach (var response in responses)
+            {
+                response.Dispose();
+            }
+        }
+
+        Assert.Equal((Fit * estimate, 0), await gateway.UsageAsync());
+        Assert.Equal(Fit, primary.Requests.Count);
+        var rows = await gateway.LogRowsAsync();
+        Assert.Equal(Burst, rows.Count);
+        Assert.Equal(Fit, rows.Count(r => r.StatusCode == 200));
+        Assert.Equal(0, settleFailures.Total);
+    }
+
     [Fact]
     public async Task Exhausted_budget_returns_429_budget_exceeded_without_calling_the_provider()
     {
@@ -455,9 +515,16 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         long dailyLimit = Limit,
         Dictionary<string, string?>? settings = null,
         FakeProvider? secondary = null,
-        FakeTimeProvider? clock = null)
+        FakeTimeProvider? clock = null,
+        int? maxPoolSize = null)
     {
         var connectionString = await postgres.CreateMigratedDatabaseAsync(CancellationToken);
+        // The test databases are unpooled (PostgresFixture). A burst test pools the gateway's own connections instead,
+        // so it holds at most maxPoolSize connections however many requests it fires: it must fail on budget logic,
+        // never on PostgreSQL's max_connections.
+        var appConnectionString = maxPoolSize is { } size
+            ? new NpgsqlConnectionStringBuilder(connectionString) { Pooling = true, MaxPoolSize = size }.ConnectionString
+            : connectionString;
         var key = await TestTenants.CreateAsync(
             connectionString, "demo", ["fast", "writer"], CancellationToken, dailyTokenLimit: dailyLimit);
         Guid tenantId;
@@ -467,14 +534,17 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         }
 
         var app = new WeirAppFactory(
-            connectionString,
+            appConnectionString,
             settings ?? Settings(),
             clock ?? new FakeTimeProvider(Now),
             new Dictionary<string, FakeProvider> { ["primary"] = primary, ["secondary"] = secondary ?? new FakeProvider() });
-        return new Gateway(app, AuthenticationTests.ClientWithKey(app, key), connectionString, tenantId);
+        return new Gateway(
+            app, AuthenticationTests.ClientWithKey(app, key), connectionString, tenantId,
+            pooledConnectionString: maxPoolSize is null ? null : appConnectionString);
     }
 
-    private sealed class Gateway(WeirAppFactory app, HttpClient client, string connectionString, Guid tenantId)
+    private sealed class Gateway(
+        WeirAppFactory app, HttpClient client, string connectionString, Guid tenantId, string? pooledConnectionString = null)
         : IAsyncDisposable
     {
         public Guid TenantId => tenantId;
@@ -564,6 +634,12 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         {
             client.Dispose();
             await app.DisposeAsync();
+            if (pooledConnectionString is not null)
+            {
+                // Idle pooled connections would otherwise stay open after the test.
+                await using var connection = new NpgsqlConnection(pooledConnectionString);
+                NpgsqlConnection.ClearPool(connection);
+            }
         }
     }
 }
