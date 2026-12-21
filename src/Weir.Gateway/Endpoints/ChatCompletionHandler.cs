@@ -10,8 +10,8 @@ using Weir.Gateway.Usage;
 namespace Weir.Gateway.Endpoints;
 
 /// <summary>
-/// One chat completion: validate, estimate, reserve, forward, then settle or release with the usage-log row
-/// (SPEC §5.1, §5.4, §5.6). Every request from an authenticated tenant whose body was read gets exactly one log row.
+/// One chat completion: validate, estimate, reserve, try the alias's targets in order, then settle or release with the
+/// usage-log row (SPEC §5.1, §5.4, §5.5, §5.6). Every request from an authenticated tenant whose body was read gets exactly one log row.
 /// </summary>
 public sealed partial class ChatCompletionHandler(
     AliasCatalog aliases,
@@ -47,6 +47,10 @@ public sealed partial class ChatCompletionHandler(
     private static readonly ApiError UpstreamInvalidResponse = new(
         StatusCodes.Status502BadGateway, "api_error", "upstream_invalid_response",
         "The upstream provider returned an invalid response.");
+
+    private static readonly ApiError BudgetExceeded = new(
+        StatusCodes.Status429TooManyRequests, "rate_limit_error", "budget_exceeded",
+        "This request would exceed the daily token budget. The budget resets at 00:00 UTC.");
 
     private static readonly ApiError BudgetStoreUnavailable = new(
         StatusCodes.Status503ServiceUnavailable, "api_error", "service_unavailable",
@@ -122,22 +126,22 @@ public sealed partial class ChatCompletionHandler(
 
         if (reservation is null)
         {
-            context.Response.Headers.RetryAfter = SecondsUntilUtcMidnight();
-            return await RejectAsync(call, new ApiError(
-                StatusCodes.Status429TooManyRequests, "rate_limit_error", "budget_exceeded",
-                "This request would exceed the daily token budget. The budget resets at 00:00 UTC."));
+            return await RejectOverBudgetAsync(context, call);
         }
 
-        return await ForwardAsync(call, request, targets[0], estimate, reservation, aborted);
+        return await ForwardAsync(context, call, request, targets, estimate, reservation);
     }
 
     /// <summary>
-    /// From here on the reservation is held, so every way out settles or releases it, with the log row.
+    /// The attempt loop (SPEC §5.5). From here on a reservation is held, or was settled at the estimate for an attempt
+    /// the provider may have billed, so every way out settles or releases with the request's one log row (SPEC §5.4,
+    /// ADR-0003).
     /// </summary>
     private async Task<IResult> ForwardAsync(
-        Call call, ChatRequest request, RouteTarget target, TokenEstimate estimate, Reservation reservation,
-        CancellationToken aborted)
+        HttpContext context, Call call, ChatRequest request, IReadOnlyList<RouteTarget> targets, TokenEstimate estimate,
+        Reservation reservation)
     {
+        var aborted = context.RequestAborted;
         try
         {
             // The client may have left while the reserve ran; then it must not cost an upstream call (ADR-0002).
@@ -152,85 +156,254 @@ public sealed partial class ChatCompletionHandler(
             return Results.Empty;
         }
 
-        // One target for now; fallback across targets comes with the attempt loop (SPEC §5.5).
-        call.Target = target;
-        call.Attempts = 1;
+        var estimated = new BilledTokens(estimate.PromptTokens, estimate.CompletionTokens);
+        // Null after an attempt was settled at the estimate: the next target needs a reservation of its own.
+        Reservation? held = reservation;
+        // The attempt in flight, until its outcome has been applied to the budget.
+        UpstreamAttempt? attempt = null;
         var finished = false;
         try
         {
-            UpstreamResponse upstream;
-            try
+            for (var index = 0; index < targets.Count; index++)
             {
-                upstream = await forwarder.SendAsync(target, request.Body, aborted);
-            }
-            catch (Exception) when (aborted.IsCancellationRequested)
-            {
-                // Whatever HttpClient made of the disconnect (cancellation, IOException…), the provider didn't fail.
-                finished = true;
-                await ReleaseAsync(reservation, Log(call, ClientClosedRequest, ClientDisconnected));
-                return Results.Empty;
-            }
-            catch (Exception exception) when (IsUpstreamFailure(exception, aborted))
-            {
-                LogUpstreamFailed(logger, exception, target.Provider);
-                finished = true;
-                return await ReleaseWithErrorAsync(call, reservation, UpstreamUnavailable);
-            }
-
-            if (upstream.StatusCode is >= 200 and < 300)
-            {
-                var estimated = new BilledTokens(estimate.PromptTokens, estimate.CompletionTokens);
-                if (!ProviderUsage.TryRead(upstream.Body, out var reported))
+                var target = targets[index];
+                if (held is null)
                 {
-                    // The provider did the work, so the estimate is settled; no fallback, it would bill again (SPEC §5.1).
-                    // The body is neither returned nor logged.
-                    LogUpstreamInvalidResponse(logger, target.Provider, upstream.StatusCode);
-                    var invalid = Log(
-                        call, UpstreamInvalidResponse.StatusCode, UpstreamInvalidResponse.Code, estimated,
-                        usageEstimated: true, prices.CostUsd(target, estimated));
+                    var (again, rejected) = await ReserveAgainAsync(context, call, estimate.Total);
+                    if (rejected is not null)
+                    {
+                        finished = true;
+                        return rejected;
+                    }
+
+                    held = again!;
+                }
+                else if (index > 0 && aborted.IsCancellationRequested)
+                {
+                    // The client left between attempts; the carried-over reservation was never used.
                     finished = true;
-                    await SettleAsync(reservation, estimated.Total, invalid);
-                    return UpstreamInvalidResponse.ToResult();
+                    await ReleaseAsync(held, Log(call, ClientClosedRequest, ClientDisconnected));
+                    return Results.Empty;
                 }
 
-                var billed = reported ?? estimated;
-                var log = Log(
-                    call, upstream.StatusCode, errorCode: null, billed, usageEstimated: reported is null,
-                    prices.CostUsd(target, billed));
-                finished = true;
-                var remaining = await SettleAsync(reservation, billed.Total, log);
-                return new UpstreamResult(upstream, target, call.Attempts, remaining);
+                attempt = forwarder.Prepare(target, request.Body);
+                call.Target = target;
+                call.Attempts++;
+                var result = await forwarder.SendAsync(attempt, aborted);
+
+                if (result.Outcome == AttemptOutcome.Cancelled)
+                {
+                    // The client left: the call is cancelled, but the provider may already have billed (ADR-0003).
+                    finished = true;
+                    await FinishAsync(
+                        call, held, AttemptDecision.ForAbandoned(result.RequestSent), estimated,
+                        ClientClosedRequest, ClientDisconnected);
+                    return Results.Empty;
+                }
+
+                var (decision, reported) = Decide(target, result);
+                var upstream = result.Response;
+                switch (decision.Action)
+                {
+                    case AttemptAction.Return when upstream!.StatusCode is >= 200 and < 300:
+                        {
+                            var billed = reported ?? estimated;
+                            call.FallbackUsed = index > 0;
+                            finished = true;
+                            var remaining = await SettleAsync(held, billed.Total, Log(
+                                call, upstream.StatusCode, errorCode: null, billed, usageEstimated: reported is null,
+                                prices.CostUsd(target, billed)));
+                            return new UpstreamResult(upstream, target, call.Attempts, remaining);
+                        }
+
+                    case AttemptAction.Return:
+                        call.FallbackUsed = index > 0;
+                        finished = true;
+                        await ReleaseAsync(held, Log(call, upstream!.StatusCode, UpstreamClientError));
+                        return new UpstreamResult(upstream, target, call.Attempts, budgetRemaining: null);
+
+                    case AttemptAction.ReturnInvalidResponse:
+                        // The provider did the work: the estimate is settled, and no fallback, it would bill again
+                        // (SPEC §5.1). The body is neither returned nor logged.
+                        call.FallbackUsed = index > 0;
+                        finished = true;
+                        await FinishAsync(
+                            call, held, decision, estimated, UpstreamInvalidResponse.StatusCode, UpstreamInvalidResponse.Code);
+                        return UpstreamInvalidResponse.ToResult();
+
+                    case AttemptAction.Fallback when index < targets.Count - 1:
+                        if (decision.Budget == AttemptBudget.SettleEstimate)
+                        {
+                            await SettleBilledAttemptAsync(call, held, target, estimated);
+                            held = null;
+                        }
+
+                        // Otherwise the reservation carries over to the next target.
+                        attempt = null;
+                        continue;
+
+                    default:
+                        // The last target failed too.
+                        finished = true;
+                        await FinishAsync(
+                            call, held, decision, estimated, UpstreamUnavailable.StatusCode, UpstreamUnavailable.Code);
+                        return UpstreamUnavailable.ToResult();
+                }
             }
 
-            if (IsClientError(upstream.StatusCode))
-            {
-                finished = true;
-                await ReleaseAsync(reservation, Log(call, upstream.StatusCode, UpstreamClientError));
-                return new UpstreamResult(upstream, target, call.Attempts, budgetRemaining: null);
-            }
-
-            // Upstream error bodies are never logged: they can echo request content.
-            LogUpstreamStatus(logger, target.Provider, upstream.StatusCode);
-            finished = true;
-            return await ReleaseWithErrorAsync(call, reservation, UpstreamUnavailable);
+            throw new InvalidOperationException("An alias has no targets."); // the options validator refuses that
         }
         catch (Exception) when (!finished)
         {
-            // A bug in Weir: give the tokens back, then let the error handler answer 500 (SPEC §5.1).
-            await ReleaseAsync(reservation, Log(call, InternalError.StatusCode, InternalError.Code));
+            // A bug in Weir; the error handler answers 500 (SPEC §5.1). If the attempt in flight had sent its body,
+            // the provider may have billed it (ADR-0003).
+            var decision = AttemptDecision.ForAbandoned(attempt?.RequestSent == true);
+            if (held is null)
+            {
+                await logWriter.WriteAsync(Log(call, InternalError.StatusCode, InternalError.Code));
+            }
+            else
+            {
+                await FinishAsync(call, held, decision, estimated, InternalError.StatusCode, InternalError.Code);
+            }
+
             throw;
         }
+    }
+
+    /// <summary>Applies the decision table (SPEC §5.5) to an attempt that wasn't cancelled, and logs what it saw.</summary>
+    private (AttemptDecision Decision, BilledTokens? Reported) Decide(RouteTarget target, AttemptResult result)
+    {
+        if (result.Response is not { } upstream)
+        {
+            LogUpstreamFailed(logger, result.Error, target.Provider, result.RequestSent);
+            return (AttemptDecision.ForNoResponse(result.RequestSent), null);
+        }
+
+        BilledTokens? reported = null;
+        var body = upstream.Body switch
+        {
+            null => ResponseBody.Unreadable,
+            // A non-2xx body's shape doesn't change the decision; only whether there is one to pass on.
+            _ when upstream.StatusCode is < 200 or >= 300 => ResponseBody.Other,
+            var bytes => ProviderUsage.TryRead(bytes, out reported) ? ResponseBody.JsonObject : ResponseBody.Other,
+        };
+        var decision = AttemptDecision.ForResponse(upstream.StatusCode, body);
+
+        // Upstream bodies are never logged: they can echo request content.
+        if (body == ResponseBody.Unreadable)
+        {
+            LogUpstreamUnreadable(logger, result.Error, target.Provider, upstream.StatusCode);
+        }
+        else if (decision.Action == AttemptAction.ReturnInvalidResponse)
+        {
+            LogUpstreamInvalidResponse(logger, target.Provider, upstream.StatusCode);
+        }
+        else if (upstream.StatusCode is < 200 or >= 300)
+        {
+            LogUpstreamStatus(logger, target.Provider, upstream.StatusCode);
+        }
+
+        if (decision.ProviderConfigError)
+        {
+            LogProviderConfigError(logger, target.Provider, target.Model, upstream.StatusCode);
+        }
+
+        return (decision, reported);
+    }
+
+    /// <summary>
+    /// Ends the request with the last attempt's budget outcome and the request's log row. Only the estimate or a
+    /// release here: settling reported usage goes through the success path.
+    /// </summary>
+    private async Task FinishAsync(
+        Call call, Reservation reservation, AttemptDecision decision, BilledTokens estimated, int statusCode, string errorCode)
+    {
+        if (decision.Budget == AttemptBudget.Release)
+        {
+            await ReleaseAsync(reservation, Log(call, statusCode, errorCode));
+            return;
+        }
+
+        var cost = call.Target is { } target ? prices.CostUsd(target, estimated) : null;
+        await SettleAsync(
+            reservation, estimated.Total, Log(call, statusCode, errorCode, estimated, usageEstimated: true, cost));
+    }
+
+    /// <summary>
+    /// An attempt the provider may have billed, before a fallback: settled at the estimate without a log row; the
+    /// request's row adds it up later (ADR-0003). A failure is counted like a failed settle, and the reservation stays.
+    /// </summary>
+    private async Task SettleBilledAttemptAsync(Call call, Reservation reservation, RouteTarget target, BilledTokens estimated)
+    {
+        try
+        {
+            await budget.SettleWithoutLogAsync(reservation, estimated.Total);
+        }
+        catch (Exception exception)
+        {
+            metrics.SettleFailed();
+            LogBudgetWriteFailed(logger, exception, "settle", reservation.TenantId);
+        }
+
+        call.AddBilled(estimated, prices.CostUsd(target, estimated));
+    }
+
+    /// <summary>
+    /// A new reservation for the next target after an attempt was billed at the estimate (SPEC §5.4 step 2, ADR-0003).
+    /// Either the reservation, or the answer that ends the request (its log row is written).
+    /// </summary>
+    private async Task<(Reservation? Reservation, IResult? Rejected)> ReserveAgainAsync(
+        HttpContext context, Call call, long estimate)
+    {
+        var aborted = context.RequestAborted;
+        Reservation? reservation;
+        try
+        {
+            reservation = await budget.TryReserveAsync(call.TenantId, estimate, aborted);
+        }
+        catch (OperationCanceledException) when (aborted.IsCancellationRequested)
+        {
+            await logWriter.WriteAsync(Log(call, ClientClosedRequest, ClientDisconnected));
+            return (null, Results.Empty);
+        }
+        catch (Exception exception) when (DatabaseFailures.IsDatabaseFailure(exception) || exception is OperationCanceledException)
+        {
+            LogReserveFailed(logger, exception);
+            return (null, await RejectAsync(call, BudgetStoreUnavailable));
+        }
+
+        if (reservation is null)
+        {
+            // The attempts already billed stay counted; the budget is what stopped this request.
+            return (null, await RejectOverBudgetAsync(context, call));
+        }
+
+        try
+        {
+            if (await budget.ReleaseIfAbortedAsync(reservation, Log(call, ClientClosedRequest, ClientDisconnected), aborted))
+            {
+                return (null, Results.Empty);
+            }
+        }
+        catch (Exception exception)
+        {
+            ReleaseFailed(exception, reservation);
+            return (null, Results.Empty);
+        }
+
+        return (reservation, null);
+    }
+
+    private async Task<IResult> RejectOverBudgetAsync(HttpContext context, Call call)
+    {
+        context.Response.Headers.RetryAfter = SecondsUntilUtcMidnight();
+        return await RejectAsync(call, BudgetExceeded);
     }
 
     private async Task<IResult> RejectAsync(Call call, ApiError error)
     {
         await logWriter.WriteAsync(Log(call, error.StatusCode, error.Code));
-        return error.ToResult();
-    }
-
-    private async Task<IResult> ReleaseWithErrorAsync(Call call, Reservation reservation, ApiError error)
-    {
-        await ReleaseAsync(reservation, Log(call, error.StatusCode, error.Code));
         return error.ToResult();
     }
 
@@ -271,13 +444,27 @@ public sealed partial class ChatCompletionHandler(
         LogBudgetWriteFailed(logger, exception, "release", reservation.TenantId);
     }
 
+    /// <summary>
+    /// The request's one log row. <paramref name="billed"/> and <paramref name="costUsd"/> are the last attempt's; the
+    /// row adds the attempts billed at the estimate before it (ADR-0003).
+    /// </summary>
     private RequestLog Log(
         Call call,
         int statusCode,
         string? errorCode,
         BilledTokens? billed = null,
         bool usageEstimated = false,
-        decimal? costUsd = null) => new()
+        decimal? costUsd = null)
+    {
+        var tokens = (call.Billed, billed) switch
+        {
+            ({ } earlier, { } last) => new BilledTokens(
+                Saturating.Add(earlier.Input, last.Input), Saturating.Add(earlier.Output, last.Output)),
+            (var earlier, var last) => earlier ?? last,
+        };
+        // Unknown if any billed part has no price: a partial sum would look like the whole cost.
+        var cost = billed is null ? call.BilledCost : call.Billed is null ? costUsd : call.BilledCost + costUsd;
+        return new RequestLog
         {
             TenantId = call.TenantId,
             Alias = call.Alias,
@@ -285,15 +472,16 @@ public sealed partial class ChatCompletionHandler(
             Model = call.Target?.Model,
             StatusCode = statusCode,
             ErrorCode = errorCode,
-            PromptTokens = billed?.Input,
-            CompletionTokens = billed?.Output,
+            PromptTokens = tokens?.Input,
+            CompletionTokens = tokens?.Output,
             EstimatedTokens = call.Estimate,
-            UsageEstimated = usageEstimated,
-            CostUsd = costUsd,
+            UsageEstimated = usageEstimated || call.Billed is not null,
+            CostUsd = cost,
             LatencyMs = (int)Math.Min(int.MaxValue, timeProvider.GetElapsedTime(call.StartedAt).TotalMilliseconds),
             Attempts = call.Attempts,
-            FallbackUsed = false,
+            FallbackUsed = call.FallbackUsed,
         };
+    }
 
     /// <summary>Whole seconds until the next UTC midnight, when the daily budget resets; at least 1.</summary>
     private string SecondsUntilUtcMidnight()
@@ -303,21 +491,6 @@ public sealed partial class ChatCompletionHandler(
         var seconds = Math.Max(1, (long)Math.Ceiling((midnight - now).TotalSeconds));
         return seconds.ToString(CultureInfo.InvariantCulture);
     }
-
-    /// <summary>
-    /// 4xx that blame the request (SPEC §5.5: "any other 4xx"): passed through, nothing billed. 401/403/404/408/429 are
-    /// the provider's or our configuration's problem, as are 3xx and 5xx.
-    /// </summary>
-    private static bool IsClientError(int status) =>
-        status is >= 400 and < 500 && status is not (401 or 403 or 404 or 408 or 429);
-
-    /// <summary>
-    /// Connection errors, oversized or corrupt (e.g. bad gzip) responses, and cancellations that didn't come from the
-    /// client: the provider failed, not Weir.
-    /// </summary>
-    private static bool IsUpstreamFailure(Exception exception, CancellationToken requestAborted) =>
-        exception is HttpRequestException or IOException or InvalidDataException
-        || (exception is OperationCanceledException && !requestAborted.IsCancellationRequested);
 
     /// <summary>What the log row needs to know about the request so far.</summary>
     private sealed class Call(Guid tenantId, long startedAt)
@@ -334,11 +507,37 @@ public sealed partial class ChatCompletionHandler(
         /// <summary>The target that was called; null while no upstream call was made.</summary>
         public RouteTarget? Target { get; set; }
 
+        /// <summary>Upstream calls made; targets skipped because their circuit is open don't count (SPEC §5.1).</summary>
         public int Attempts { get; set; }
+
+        /// <summary>The answer came from a target other than the alias's first (SPEC §5.1).</summary>
+        public bool FallbackUsed { get; set; }
+
+        /// <summary>Tokens of the attempts settled at the estimate before a fallback; null while there are none.</summary>
+        public BilledTokens? Billed { get; private set; }
+
+        /// <summary>Their cost; null as soon as one of them has no price.</summary>
+        public decimal? BilledCost { get; private set; }
+
+        public void AddBilled(BilledTokens tokens, decimal? cost)
+        {
+            BilledCost = Billed is null ? cost : BilledCost + cost;
+            Billed = Billed is { } earlier
+                ? new BilledTokens(Saturating.Add(earlier.Input, tokens.Input), Saturating.Add(earlier.Output, tokens.Output))
+                : tokens;
+        }
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Upstream call to {Provider} failed")]
-    private static partial void LogUpstreamFailed(ILogger logger, Exception exception, string provider);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Upstream call to {Provider} got no response (request sent: {RequestSent})")]
+    private static partial void LogUpstreamFailed(ILogger logger, Exception? exception, string provider, bool requestSent);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Upstream {Provider} answered {StatusCode} with a body that couldn't be read")]
+    private static partial void LogUpstreamUnreadable(ILogger logger, Exception? exception, string provider, int statusCode);
+
+    [LoggerMessage(
+        Level = LogLevel.Warning, EventName = "provider_config_error",
+        Message = "provider_config_error: {Provider} answered {StatusCode} for model {Model}; check its key, model id and BaseUrl")]
+    private static partial void LogProviderConfigError(ILogger logger, string provider, string model, int statusCode);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Upstream {Provider} answered {StatusCode}")]
     private static partial void LogUpstreamStatus(ILogger logger, string provider, int statusCode);

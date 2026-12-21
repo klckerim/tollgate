@@ -94,7 +94,7 @@ Request handling:
 - `stream: true` → 400.
 
 Response:
-- An upstream response body is read up to `MaxResponseBodyBytes` (config, default 16 MiB) and no further. The status code is read before the body, so an oversized body is classified by its status: with a 2xx it is handled like a 2xx whose body isn't a JSON object (`502 upstream_invalid_response`, no fallback, settled at the estimate — the provider did the work, §5.4); with any other status it is an attempt failure (next target, §5.5).
+- An upstream response body is read up to `MaxResponseBodyBytes` (config, default 16 MiB) and no further. The status code is read before the body, so a body that is oversized, or whose read fails (reset, timeout), is classified by its status: with a 2xx it is handled like a 2xx whose body isn't a JSON object (`502 upstream_invalid_response`, no fallback, settled at the estimate — the provider did the work, §5.4); with any other status it is an attempt failure (next target, §5.5).
 - Return the provider's JSON body unchanged, with the provider's status code. Provider response headers are an allow-list: `Content-Type`, plus `Retry-After` on a passed-through 4xx.
 - On every response that came from a provider (2xx or a passed-through 4xx), add `x-weir-provider`, `x-weir-model`, `x-weir-attempts`. On 2xx only, add `x-weir-budget-remaining` = max(0, limit − used − reserved) after settlement. Under concurrent load it is a snapshot, not an exact figure.
 - `attempts` (header and log) = the number of upstream calls actually made; targets skipped because their circuit is open don't count. `fallback_used` = the response came from a target other than the first in the alias's list, including when the first was skipped.
@@ -257,7 +257,7 @@ Decision per attempt:
 | 2xx, body isn't a JSON object or exceeds `MaxResponseBodyBytes` | `502 upstream_invalid_response`, **no fallback**. The provider most likely billed; another attempt could bill twice. | Settle at the estimate | no |
 | 429, 408, 5xx | Next target | Release this attempt; its reservation carries over to the next target | yes |
 | Connection not established, or body not sent in full | Next target | Release this attempt; reservation carries over | yes |
-| Sent, then timeout / connection reset / unreadable response | Next target, after reserving the estimate again (refused → `429 budget_exceeded`) | Settle this attempt at the estimate | yes |
+| Sent, then timeout / connection reset / unreadable response, before a status arrived | Next target, after reserving the estimate again (refused → `429 budget_exceeded`) | Settle this attempt at the estimate | yes |
 | 401, 403 | Next target, log `provider_config_error`. The client sent an alias, so a wrong key is our configuration's fault, not the client's. | Release this attempt; reservation carries over | yes |
 | 404 | Next target, log `provider_config_error` (most likely a wrong model id in our configuration). | Release this attempt; reservation carries over | no |
 | 3xx | Redirects are not followed. Next target, log `provider_config_error` (most likely a wrong `BaseUrl`). | Release this attempt; reservation carries over | no |

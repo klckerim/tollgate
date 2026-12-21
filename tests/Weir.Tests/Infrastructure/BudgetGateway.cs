@@ -84,8 +84,11 @@ public sealed class BudgetGateway(
             cancellationToken ?? CancellationToken);
 
     /// <summary>The app's own estimate for <paramref name="body"/>.</summary>
-    public long Estimate(string body) =>
-        app.Services.GetRequiredService<TokenEstimator>().Estimate(JsonNode.Parse(body)!.AsObject()).Total;
+    public long Estimate(string body) => EstimateParts(body).Total;
+
+    /// <summary>The app's own estimate for <paramref name="body"/>, as prompt and completion tokens.</summary>
+    public TokenEstimate EstimateParts(string body) =>
+        app.Services.GetRequiredService<TokenEstimator>().Estimate(JsonNode.Parse(body)!.AsObject());
 
     public async Task SeedUsageAsync(long used, DateOnly? day = null)
     {

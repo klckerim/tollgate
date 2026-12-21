@@ -22,6 +22,7 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
 {
     private const long Limit = BudgetGateway.Limit;
     private const string RequestBody = BudgetGateway.RequestBody;
+    private const string WriterBody = """{"model":"writer","messages":[{"role":"user","content":"hi"}]}""";
 
     // 1,600 tokens billed: 1,000 in, 600 out (the 100 thinking tokens only show in total_tokens, as with Gemini).
     private const string CompletionBody = """
@@ -169,7 +170,8 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
             clock.Advance(TimeSpan.FromSeconds(1));
             return FakeProvider.Json(HttpStatusCode.InternalServerError, """{"error":"boom"}""");
         });
-        await using var gateway = await StartAsync(primary, clock: clock);
+        var secondary = new FakeProvider().RespondWith(HttpStatusCode.InternalServerError, """{"error":"boom"}""");
+        await using var gateway = await StartAsync(primary, secondary: secondary, clock: clock);
         await gateway.SeedUsageAsync(used: 10_000);
 
         using var response = await gateway.PostAsync();
@@ -317,15 +319,39 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
     }
 
     [Fact]
-    public async Task Client_that_leaves_during_the_upstream_call_releases_the_reservation()
+    public async Task Client_that_leaves_after_the_body_was_sent_cancels_the_call_and_settles_the_estimate()
+    {
+        // AC 15b: the provider may already have billed, so hanging up must not give the tokens back (ADR-0003).
+        var called = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var primary = new FakeProvider().Hang(called);
+        var secondary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);
+        await using var gateway = await StartAsync(primary, secondary: secondary);
+        var estimate = gateway.Estimate(RequestBody);
+
+        using var client = new CancellationTokenSource();
+        var sending = gateway.PostAsync(cancellationToken: client.Token);
+        await called.Task.WaitAsync(WaitLimit, CancellationToken);
+        await client.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending);
+
+        var row = await gateway.WaitForLogRowAsync();
+        Assert.Equal(1, primary.CancelledCalls); // the upstream call was cancelled, not left running
+        Assert.Empty(secondary.Requests); // nobody is waiting for an answer: no fallback
+        Assert.Equal(ChatCompletionHandler.ClientClosedRequest, row.StatusCode);
+        Assert.Equal(ChatCompletionHandler.ClientDisconnected, row.ErrorCode);
+        Assert.Equal("primary", row.Provider);
+        Assert.Equal(1, row.Attempts);
+        Assert.True(row.UsageEstimated);
+        Assert.Equal(estimate, row.PromptTokens + row.CompletionTokens);
+        Assert.Equal((row.PromptTokens!.Value * 1m + row.CompletionTokens!.Value * 2m) / 1_000_000m, row.CostUsd);
+        Assert.Equal((estimate, 0), await gateway.UsageAsync());
+    }
+
+    [Fact]
+    public async Task Client_that_leaves_before_the_body_was_sent_releases_the_reservation()
     {
         var called = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var primary = new FakeProvider().RespondWith(async (_, token) =>
-        {
-            called.TrySetResult();
-            await Task.Delay(Timeout.Infinite, token);
-            throw new UnreachableException();
-        });
+        var primary = new FakeProvider().WithoutReadingBody().Hang(called);
         await using var gateway = await StartAsync(primary);
 
         using var client = new CancellationTokenSource();
@@ -335,10 +361,13 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending);
 
         var row = await gateway.WaitForLogRowAsync();
+        Assert.Equal(1, primary.CancelledCalls);
         Assert.Equal(ChatCompletionHandler.ClientClosedRequest, row.StatusCode);
         Assert.Equal(ChatCompletionHandler.ClientDisconnected, row.ErrorCode);
         Assert.Equal("primary", row.Provider);
         Assert.Equal(1, row.Attempts);
+        Assert.False(row.UsageEstimated);
+        Assert.Null(row.PromptTokens);
         Assert.Equal((0, 0), await gateway.UsageAsync());
     }
 
@@ -368,7 +397,7 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         var primary = new FakeProvider().RespondWith(HttpStatusCode.InternalServerError, """{"error":"boom"}""");
         await using var gateway = await StartAsync(primary);
 
-        using var response = await gateway.PostAsync();
+        using var response = await gateway.PostAsync(WriterBody); // primary only: nothing to fall back to
 
         await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadGateway, "api_error", "upstream_unavailable");
         Assert.Equal((0, 0), await gateway.UsageAsync());
@@ -378,9 +407,9 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
     }
 
     [Fact]
-    public async Task Unexpected_error_after_the_reserve_releases_the_reservation_and_returns_500()
+    public async Task Unexpected_error_before_the_body_was_sent_releases_the_reservation_and_returns_500()
     {
-        var primary = new FakeProvider().Throw(new InvalidOperationException("a bug, not an upstream failure"));
+        var primary = new FakeProvider().WithoutReadingBody().Throw(new InvalidOperationException("a bug, not an upstream failure"));
         await using var gateway = await StartAsync(primary);
 
         using var response = await gateway.PostAsync();
@@ -391,6 +420,27 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         Assert.Equal(500, row.StatusCode);
         Assert.Equal("internal_error", row.ErrorCode);
         Assert.Equal("primary", row.Provider);
+        Assert.False(row.UsageEstimated);
+    }
+
+    [Fact]
+    public async Task Unexpected_error_after_the_body_was_sent_settles_the_estimate_and_returns_500()
+    {
+        var primary = new FakeProvider().Throw(new InvalidOperationException("a bug, not an upstream failure"));
+        var secondary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);
+        await using var gateway = await StartAsync(primary, secondary: secondary);
+        var estimate = gateway.Estimate(RequestBody);
+
+        using var response = await gateway.PostAsync();
+
+        await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.InternalServerError, "api_error", "internal_error");
+        Assert.Empty(secondary.Requests); // a bug is not a reason to call another provider
+        Assert.Equal((estimate, 0), await gateway.UsageAsync());
+        var row = Assert.Single(await gateway.LogRowsAsync());
+        Assert.Equal(500, row.StatusCode);
+        Assert.Equal("internal_error", row.ErrorCode);
+        Assert.True(row.UsageEstimated);
+        Assert.Equal(estimate, row.PromptTokens + row.CompletionTokens);
     }
 
     [Fact]
