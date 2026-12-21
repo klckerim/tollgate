@@ -23,6 +23,7 @@ Read these before working:
 - Run locally: `dotnet run --project src/Tollgate.AppHost` (gateway + PostgreSQL + MockProvider, Aspire dashboard)
 - Create a tenant: `dotnet run --project src/Tollgate.Gateway -- tenants create --name <name> --daily-limit <tokens> --rpm <n> --aliases <a,b>`
 - Format check: `dotnet format --verify-no-changes`
+- Add a migration: `dotnet tool restore` once, then `dotnet ef migrations add <Name> --project src/Tollgate.Gateway --output-dir Data/Migrations`. `Migrations_are_up_to_date_with_the_model` fails if the model changes without one.
 
 ## Stack and allowed packages
 - .NET 10 (LTS) pinned in `global.json`, latest C#, ASP.NET Core Minimal APIs, `System.Text.Json` only.
