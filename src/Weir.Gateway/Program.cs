@@ -1,4 +1,5 @@
 using Weir.Gateway.Auth;
+using Weir.Gateway.Budget;
 using Weir.Gateway.Cli;
 using Weir.Gateway.Data;
 using Weir.Gateway.Endpoints;
@@ -17,6 +18,7 @@ builder.AddServiceDefaults();
 builder.AddData();
 builder.AddAuth();
 builder.AddAliasRouting();
+builder.AddBudget();
 builder.AddProviderClients();
 
 var app = builder.Build();

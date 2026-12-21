@@ -171,9 +171,10 @@ Day = UTC calendar day. Table: `daily_usage(tenant_id, day, used_tokens, reserve
      AND  @estimate <= t.daily_token_limit
    ON CONFLICT (tenant_id, day) DO UPDATE
    SET    reserved_tokens = u.reserved_tokens + EXCLUDED.reserved_tokens
-   WHERE  u.used_tokens + u.reserved_tokens + EXCLUDED.reserved_tokens
+   WHERE  u.used_tokens::numeric + u.reserved_tokens + EXCLUDED.reserved_tokens
           <= (SELECT t.daily_token_limit FROM tenants t WHERE t.id = u.tenant_id);
    ```
+   The sum is compared as `numeric` so it can't overflow `bigint` (a limit and an estimate can each be near its maximum). Settle saturates `used_tokens` the same way. Rationale and rejected alternatives: ADR-0002.
    1 row affected (inserted or updated) → continue. 0 rows → `429 budget_exceeded`; no upstream call is made.
    **The reservation remembers its `day`.** Settle and release always use that day, never "today" — a request reserved at 23:59:59 and finished at 00:00:01 must settle on the day it reserved.
 3. **Settle** on success: `reserved -= estimate`, `used += actual`, where, from the provider's `usage`:
@@ -183,8 +184,8 @@ Day = UTC calendar day. Table: `daily_usage(tenant_id, day, used_tokens, reserve
    A 2xx whose body isn't a JSON object is settled the same way (estimate, `usage_estimated = true`) and answered with `502 upstream_invalid_response`. The provider did the work and most likely billed it, so this errs toward over-counting, and there is no fallback (it could bill twice, §5.5).
 4. **Release** when nothing was billed (all targets failed or were skipped, the deadline expired, the provider rejected the request with a client error, the client disconnected, or Weir itself failed): `reserved -= estimate`.
 
-Settle/release and the usage-log insert run in **one transaction**, so the budget and the log can't disagree. It is sent as one database round trip (e.g. one Npgsql batch); the settle `UPDATE … RETURNING used_tokens, reserved_tokens` yields `x-weir-budget-remaining` without another query.
-Settle, release and the usage-log write use `CancellationToken.None` with their own short timeout: they must complete even if the client has disconnected.
+Settle/release and the usage-log insert run in **one statement** (data-modifying CTEs: the log row is inserted from the `UPDATE`'s `RETURNING`, so it exists only if the budget row was updated), so the budget and the log can't disagree and it costs one round trip. The settle's `RETURNING` yields `x-weir-budget-remaining` without another query.
+Settle, release and the usage-log write use `CancellationToken.None` with their own short timeout (`Budget.TimeoutSeconds`, default 5 s, at most 60): they must complete even if the client has disconnected. The reserve statement also runs under that timeout once sent; the request's cancellation only covers getting a connection, because a cancellation that arrives after PostgreSQL committed would leak a reservation nobody can release (ADR-0002). A release or settle that would drive `reserved_tokens` below zero violates its check constraint and rolls back with its log row; it is never clamped.
 If that transaction fails, the client still gets the provider's response (the work is done); the error is logged and counted (`weir.settle.failures`), and the reservation stays in place. Failing toward over-counting is the safe direction.
 
 **Why this is safe under concurrency:** with PostgreSQL's default READ COMMITTED isolation, requests for the same `(tenant_id, day)` serialize on that row. If the row exists, a second statement waits for the first transaction's row lock, then evaluates the `DO UPDATE … WHERE` against the latest committed row version. If the row doesn't exist yet, one `INSERT` wins; the other hits the conflict and takes the `DO UPDATE` path against the winner's row. Two requests therefore cannot both pass the check on stale values. **This must be proven by tests** (§7, criterion 8, including the race for the day's first row), not assumed.
@@ -231,6 +232,7 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
     "IpRateLimit": { "PermitsPerMinute": 300 },
     "ForwardedHeaders": { "Enabled": false, "ForwardLimit": 1, "KnownNetworks": [] },
     "Timeouts": { "AttemptSeconds": 30, "OverallSeconds": 60 },
+    "Budget": { "TimeoutSeconds": 5 },
     "CircuitBreaker": { "FailureRatio": 0.5, "SamplingSeconds": 30, "MinimumThroughput": 5, "BreakSeconds": 30 }
   }
 }

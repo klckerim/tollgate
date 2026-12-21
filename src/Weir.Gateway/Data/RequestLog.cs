@@ -22,12 +22,15 @@ public sealed class RequestLog
 
     public string? ErrorCode { get; set; }
 
-    public int? PromptTokens { get; set; }
+    // bigint: an estimate can exceed int (max_tokens is any positive 64-bit integer, SPEC §5.1), and the 400 for an
+    // estimate over the daily limit is logged with it.
+    public long? PromptTokens { get; set; }
 
-    public int? CompletionTokens { get; set; }
+    /// <summary>Billed output tokens, thinking included: actual − prompt (SPEC §5.4).</summary>
+    public long? CompletionTokens { get; set; }
 
     /// <summary>The reservation estimate; null when the request was rejected before estimating.</summary>
-    public int? EstimatedTokens { get; set; }
+    public long? EstimatedTokens { get; set; }
 
     public bool UsageEstimated { get; set; }
 

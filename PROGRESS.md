@@ -1,7 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-21 (later) — rename verified (verify full 135/135, CI run 50750667279 green, remote `klckerim/weir`), SPEC v0.4 `0e7ae33`, step 5.1 estimator. Earlier: SPEC review (→ v0.3), v0 plan, steps 1–3 done, step 4 up to 4.3 done (forwarding to the alias's first target). Stopped on purpose before 4.4: it needs real model ids, prices and provider keys from the user. Branch `feat/v0`, last commit `672aa41`, pushed; CI green on every commit through `672aa41`. CI with the Aspire bundle: ~13 s on a cache miss, ~3 s from cache. 135/135 tests green locally.
+2026-12-21 (evening) — step 5.1b (estimator decisions) `13a82ee`, step 4.4 (real models, prices, usage rule, SPEC v0.5) `c1f0017`, step 5.2 (BudgetStore + ADR-0002). Branch `feat/v0`, pushed after each step. verify full green at every commit (236/236 at 5.2).
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -22,6 +22,9 @@
 - Step 4.2 `1080a52` — body limit (413, Content-Length and chunked), JSON validation (400), `stream: true` (400), 404/403 alias checks.
 - Step 4.3 `672aa41` — named HttpClient per provider (no client timeout, no redirects, decompression, no cookies, response cap `MaxResponseBodyBytes`), header allow-lists both ways, model rewrite, `x-weir-*` headers, first target only: failures → 502 `upstream_unavailable`, other 4xx passed through (non-JSON wrapped as `upstream_client_error`). Review fixes: https required for providers with a key (except loopback), duplicate JSON keys and non-boolean `stream` → 400. 135/135 tests green.
 - Step 5.1 — `Budget/TokenEstimator` (`o200k_base`, Microsoft.ML.Tokenizers 3.0.0, MIT): text content and text parts of all messages plus earlier tool-call names/arguments; completion budget `max_completion_tokens` ?? `max_tokens` ?? `DefaultCompletionReserve` (512, validated > 0); special-token text (`<|endoftext|>`) counted as text (mutation-checked); total saturates. Known-answer tests pin the encoding (Turkish/Japanese counts differ under cl100k). Not wired yet (5.3). 166/166 tests green.
+- Step 5.1b `13a82ee` — `max_tokens` / `max_completion_tokens` / `n` validated in `ChatRequest` (absent, null or positive integer, else 400; both limits checked); completion budget × `n` (saturating); `EstimatorExactCountMaxChars` (262,144, ~60–90 ms worst case, measured linear) — beyond it UTF-8 bytes as the upper bound, proven by decoding all 199,998 o200k ids (none empty) + a seeded property test. 197/197.
+- Step 4.4 `c1f0017` — aliases `fast` (Groq `openai/gpt-oss-20b` → Gemini `gemini-3.1-flash-lite`) and `writer` (`openai/gpt-oss-120b` → `gemini-helium`); `Weir:Pricing` bound + validated; prices verified by Claude from official pages (`docs/pricing-sources.md`). Smoke test of all four models through the gateway: Groq counts thinking in `completion_tokens`, Gemini only in `total_tokens` → SPEC v0.5 settles max(total, prompt + completion), output = actual − prompt. Integration tests no longer load the shipped appsettings.json (array merge by index); `ShippedConfigurationTests` validates it. 207/207.
+- Step 5.2 — `Budget/BudgetStore`: reserve (SPEC upsert, numeric comparison), settle/release + `request_log` insert as one statement each (data-modifying CTEs; the log row only exists if the budget row was updated — mutation-checked), `Reservation` carries its UTC day, `Weir:Budget:TimeoutSeconds` (5, 1–60) for settle/release and for the reserve statement once sent (request token only while connecting — awaiting approval, extends CLAUDE.md's exception). Code + security review applied. `request_log` token columns → bigint (migration). `AddBudget()` registered; not wired into the endpoint yet. ADR-0002 (Proposed). 236/236.
 - Step 1 verification: `scripts/verify.sh full` → format clean, build 0 warnings, 2/2 tests green — locally and in CI (run 50706728500 on `265157e`, success). AC 17 met for pushes; the PR trigger is exercised once a PR is opened.
 
 ## Decisions and gotchas from step 1
@@ -56,14 +59,15 @@
 - Nothing. Working tree clean.
 
 ## Decided, not yet implemented
-- **Step 4.4 scope (agreed):** the user picks model ids and prices for Groq (primary) and Gemini (secondary) and the `fast` / `writer` alias targets; the user sets the provider keys in user-secrets themselves (Claude never sees them); then a manual smoke test against both providers.
 - **Step 5.6 requirement (from the user):** the concurrency test must fail only because of budget logic, never because of PostgreSQL's connection limit. How (gateway pooling on in tests vs. higher `max_connections` on the test container) is decided in step 5.
-- Process: after each step `scripts/verify.sh full` → commit → push; 3–5 bullets in `.notes/interview-notes.md` (gitignored, never committed). Notes are up to date through 4.3.
+- Process: after each step `scripts/verify.sh full` → commit → push; 3–5 bullets in `.notes/interview-notes.md` (gitignored, never committed). Notes are up to date through 5.2.
 
-## Awaiting the user's decision (from the 5.1 review)
-- **`n` > 1** multiplies completion tokens but the estimate ignores it — a cheap budget bypass. Recommendation: reserve completion budget × `n` (saturating), `n` must be a positive integer.
-- **Invalid `max_tokens` / `max_completion_tokens`** (`100000.0`, `1e5`, `"100000"`, > Int64) fall back to 512 today while the body goes upstream unchanged; a lenient provider could honour them. Recommendation: 400 `invalid_request` in `ChatRequest` unless absent, `null` or a positive integer.
-- **Tokenizer CPU:** 4 MiB without whitespace takes ~1.4–1.8 s to count (prose: ~14 ms per 550 KB); chunking only gets it to ~0.4–0.6 s. Recommendation: count exactly up to a character cap and bound the rest by its UTF-8 byte count (tokens ≤ bytes), over-reserving only very large prompts.
+## Decisions (ADRs)
+- [ADR-0001](docs/adr/0001-upstream-forwarding-with-httpclient.md) — upstream forwarding with named `HttpClient`s, not YARP (Accepted).
+- [ADR-0002](docs/adr/0002-budget-enforcement-in-postgresql.md) — daily budget as one conditional upsert; settle/release + log in one statement; reserve not cancellable once sent (Proposed, awaiting approval).
+
+## Findings for step 6 (from the 4.4 smoke test)
+- `gemini-3.1-flash-lite` intermittently answered 503 or sent no response headers for 60–300 s. Today there is no attempt timeout at all, so the request hangs; step 6's per-attempt timeout (30 s) and overall deadline (60 s) are needed before any deploy. Also check in 6.3 that a client disconnect really cancels the upstream call (no log line showed it).
 
 ## SPEC v0.4 (approved by the user, 2026-12-21)
 - `TenantCache:LookupTimeoutSeconds` (2 s), `MaxResponseBodyBytes` (16 MiB), https for providers with a key (loopback excepted) and the Development-only `mock` alias are now in SPEC §5.1 / §5.2 / §5.5.
@@ -71,9 +75,7 @@
 - **Known gap until step 6:** an upstream response over `MaxResponseBodyBytes` is buffered inside `HttpClient.SendAsync`, so its status is lost and 4.3 answers it as `upstream_unavailable`. SPEC §5.1 now says an oversized **2xx** is `upstream_invalid_response` with no fallback (the provider billed). Step 6 must read headers first (`HttpCompletionOption.ResponseHeadersRead`) and cap the body read itself.
 
 ## Next step
-- Step 5.1 is committed (see Done). Waiting on the user for the estimator questions below, then step 5.2.
-- **Carry into 5.3 (from the 5.1 review):** touch the tokenizer once at startup in `AddBudget()` so the first request doesn't pay the vocabulary load and a broken data package fails the boot; reject an estimate above the tenant's limit before the reserve SQL, so `used + reserved + @estimate` can't overflow `bigint` (`max_tokens` up to `long.MaxValue` is accepted by the estimator).
-- Step 4.4 in parallel: Claude researches current Groq/Gemini model ids and prices and proposes `fast` (cheap/fast on both providers) and `writer` (stronger model); after the user approves, they go into `appsettings.json` + `Pricing`. The user puts the provider keys into user-secrets (`Weir:Providers:primary:ApiKey`, `…:secondary:ApiKey`); then a manual smoke test against both providers.
+- **Step 5.3:** wire estimator + BudgetStore into `/v1/chat/completions`: estimate → 400 if > tenant limit (before the SQL) → reserve (DB failure → 503) → forward → settle with SPEC v0.5 usage rule / release → `x-weir-budget-remaining`; plain log insert for rejections before a reservation; warm the tokenizer in `AddBudget()`. Pricing lookup for `cost_usd`. From the 5.2 security review: log only the configured alias, provider name, model id from config and fixed error-code constants — never client strings or upstream error text (`request_log` text columns are unbounded).
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
 1. Scaffold — 1.1 repo plumbing + Gateway + Tests + `/health/live` (+ `UserSecretsId`) · 1.2 ServiceDefaults without the standard resilience handler · 1.3 CI workflow (AC 17)

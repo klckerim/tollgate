@@ -69,8 +69,8 @@ namespace Weir.Gateway.Data.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("attempts");
 
-                    b.Property<int?>("CompletionTokens")
-                        .HasColumnType("integer")
+                    b.Property<long?>("CompletionTokens")
+                        .HasColumnType("bigint")
                         .HasColumnName("completion_tokens");
 
                     b.Property<decimal?>("CostUsd")
@@ -85,8 +85,8 @@ namespace Weir.Gateway.Data.Migrations
                         .HasColumnType("text")
                         .HasColumnName("error_code");
 
-                    b.Property<int?>("EstimatedTokens")
-                        .HasColumnType("integer")
+                    b.Property<long?>("EstimatedTokens")
+                        .HasColumnType("bigint")
                         .HasColumnName("estimated_tokens");
 
                     b.Property<bool>("FallbackUsed")
@@ -101,8 +101,8 @@ namespace Weir.Gateway.Data.Migrations
                         .HasColumnType("text")
                         .HasColumnName("model");
 
-                    b.Property<int?>("PromptTokens")
-                        .HasColumnType("integer")
+                    b.Property<long?>("PromptTokens")
+                        .HasColumnType("bigint")
                         .HasColumnName("prompt_tokens");
 
                     b.Property<string>("Provider")
