@@ -7,7 +7,8 @@ public static class V1Endpoints
     {
         app.MapGroup("/v1")
             .RequireAuthorization()
-            .MapModels();
+            .MapModels()
+            .MapChatCompletions();
 
         return app;
     }
