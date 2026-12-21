@@ -19,7 +19,8 @@ public static class AttemptMetrics
             AttemptOutcome.NoResponse => result.TimedOut ? "timeout" : "connection_failed",
             AttemptOutcome.Responded when decision?.Action == AttemptAction.ReturnInvalidResponse => "invalid_response",
             AttemptOutcome.Responded when result.Response is { StatusCode: >= 200 and < 300 } => null,
-            AttemptOutcome.Responded when result.Response is { } response =>
+            // Only real HTTP status codes: a provider can send any three digits, and each would be a new series.
+            AttemptOutcome.Responded when result.Response is { StatusCode: >= 100 and <= 599 } response =>
                 response.StatusCode.ToString(System.Globalization.CultureInfo.InvariantCulture),
             _ => "unknown",
         };

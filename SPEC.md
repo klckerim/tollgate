@@ -300,13 +300,13 @@ Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_
   - `weir.requests` (counter): `weir.tenant`, `weir.alias`, `weir.outcome`.
     - Every `/v1/*` request is counted exactly once, including those without a log row (401, `rate_limited`, `/v1/models`). Health probes are not counted.
     - The outcome is the chat completion's log `error_code` (or `ok`), or the code of the OpenAI error Weir answered with. The per-IP limiter counts as `ip_rate_limited`.
-    - Otherwise the outcome comes from the status: `not_found`, `method_not_allowed`, `client_error` or `internal_error`.
+    - Otherwise the outcome comes from the status: `not_found`, `method_not_allowed`, `client_error` or `internal_error`. A client that left before any outcome was named (for example while its body was read) is `client_disconnected`.
     - `weir.tenant` (the tenant's name) is absent before authentication. `weir.alias` is absent where there is none.
   - `weir.tokens` (counter): `weir.tenant`, `weir.provider`, `weir.model`, `weir.token.type` = input | output.
     - Counted per billed attempt, under the provider and model that billed it: reported usage, or the estimate where the provider may have billed (ADR-0003).
   - `weir.cost.usd` (counter, USD): `weir.tenant`, `weir.provider`, `weir.model`. Per billed attempt at the configured prices; unpriced models are left out.
-  - `weir.fallbacks` (counter): `weir.alias`, `weir.from_provider`, `weir.fallback.reason` ∈ {`rate_limited`, `server_error`, `client_error`, `redirect`, `timeout`, `connection_failed`, `circuit_open`}. Skipping an open circuit counts.
-  - `weir.upstream.duration` (histogram, s): `weir.provider`, `weir.model`, plus `error.type` on failed attempts.
+  - `weir.fallbacks` (counter): `weir.alias`, `weir.from_provider`, `weir.fallback.reason` ∈ {`rate_limited`, `server_error`, `client_error`, `redirect`, `timeout`, `connection_failed`, `circuit_open`}. Skipping an open circuit counts. A fallback is counted only once the next target is really tried: a request that ends between targets (client gone, deadline, budget refused) counts none.
+  - `weir.upstream.duration` (histogram, s): `weir.provider`, `weir.model`, plus `error.type` on failed attempts. Its values are the status code when it is 100–599 (otherwise `unknown`), or `timeout`, `connection_failed`, `cancelled` or `invalid_response`.
     - Recorded per attempt made; skipped targets are not attempts.
     - Buckets follow the GenAI conventions' recommendation, up to 60 s.
   - `weir.settle.failures` (counter).

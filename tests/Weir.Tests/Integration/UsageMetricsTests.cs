@@ -131,6 +131,51 @@ public sealed class UsageMetricsTests(PostgresFixture postgres) : IDisposable
         Assert.Equal("secondary", Assert.Single(duration.Measurements).Tag("weir.provider"));
     }
 
+    [Fact]
+    public async Task No_fallback_is_counted_when_the_budget_refuses_the_next_target()
+    {
+        // The primary times out after its body was sent and is billed at the estimate; then the re-reservation for the
+        // secondary is refused, so the request moves on to no target (code review of step 8).
+        var primary = new FakeProvider().Hang();
+        var secondary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);
+        var settings = BudgetGateway.Settings();
+        settings["Weir:Timeouts:AttemptSeconds"] = "0.4";
+        await using var gateway = await BudgetGateway.StartAsync(postgres, primary, settings: settings, secondary: secondary);
+        var estimate = gateway.Estimate(BudgetGateway.RequestBody);
+        await gateway.SeedUsageAsync(BudgetGateway.Limit - estimate - (estimate / 2));
+        var (tokens, _, fallbacks, _, _) = Record(gateway);
+
+        using var response = await gateway.PostAsync();
+
+        await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.TooManyRequests, "rate_limit_error", "budget_exceeded");
+        Assert.Empty(secondary.Requests);
+        Assert.Empty(fallbacks.Measurements);
+        Assert.Equal(estimate, (long)tokens.Measurements.Where(m => m.Tag("weir.provider") == "primary").Sum(m => m.Value));
+    }
+
+    [Fact]
+    public async Task Attempt_cut_off_by_the_overall_deadline_is_billed_and_marked_cancelled()
+    {
+        // The primary times out at 0.4 s (billed, fallback); the deadline at 0.7 s cuts the secondary off mid-call.
+        var primary = new FakeProvider().Hang();
+        var secondary = new FakeProvider().Hang();
+        var settings = BudgetGateway.Settings();
+        settings["Weir:Timeouts:AttemptSeconds"] = "0.4";
+        settings["Weir:Timeouts:OverallSeconds"] = "0.7";
+        await using var gateway = await BudgetGateway.StartAsync(postgres, primary, settings: settings, secondary: secondary);
+        var estimate = gateway.EstimateParts(BudgetGateway.RequestBody);
+        var (tokens, _, fallbacks, duration, _) = Record(gateway);
+
+        using var response = await gateway.PostAsync();
+
+        await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadGateway, "api_error", "upstream_unavailable");
+        List<(string, double)> atEstimate = [("input", estimate.PromptTokens), ("output", estimate.CompletionTokens)];
+        Assert.Equal(atEstimate, TokensOf(tokens, "primary"));
+        Assert.Equal(atEstimate, TokensOf(tokens, "secondary"));
+        Assert.Equal(["timeout", "cancelled"], duration.Measurements.Select(m => m.Tag("error.type")));
+        Assert.Equal("timeout", Assert.Single(fallbacks.Measurements).Tag("weir.fallback.reason"));
+    }
+
     private static List<(string Type, double Value)> TokensOf(MetricRecorder tokens, string provider) =>
         [.. tokens.Measurements
             .Where(m => m.Tag("weir.provider") == provider)

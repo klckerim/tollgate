@@ -17,9 +17,12 @@ public static class RateLimitRejection
         var retryAfter = lease.TryGetMetadata(MetadataName.RetryAfter, out var fromLease) ? fromLease : fallbackRetryAfter;
         var seconds = Math.Max(1, (long)Math.Ceiling(retryAfter.TotalSeconds));
         context.Response.Headers.RetryAfter = seconds.ToString(CultureInfo.InvariantCulture);
-        await OpenAiErrors.WriteAsync(
+        // WriteAsync names the error code as the outcome before it writes; the limiter's own outcome replaces it before
+        // the write is awaited, so it holds even if the client is gone by then.
+        var write = OpenAiErrors.WriteAsync(
             context, StatusCodes.Status429TooManyRequests, "rate_limit_error", RateLimited,
             "Rate limit exceeded. Retry after the number of seconds in the Retry-After header.");
         context.SetOutcome(outcome);
+        await write;
     }
 }

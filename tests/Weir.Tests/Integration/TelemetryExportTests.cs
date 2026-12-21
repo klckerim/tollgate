@@ -65,5 +65,16 @@ public sealed class TelemetryExportTests(PostgresFixture postgres)
 
         Assert.Equal(WeirMetrics.UpstreamDurationBuckets, bounds);
         Assert.Contains(spans, span => span.Source.Name == "Npgsql");
+
+        // Nothing secret in the spans: neither key, nor the key's hash (the tenant lookup's parameter), nor headers.
+        var keyHash = Convert.ToHexString(Weir.Gateway.Auth.ApiKeys.Hash(key));
+        var secrets = new[] { key, "primary-provider-key", keyHash, "Bearer" };
+        var values = spans
+            .SelectMany(span => span.TagObjects.Select(tag => $"{tag.Key}={tag.Value}").Append(span.DisplayName))
+            .ToList();
+        foreach (var secret in secrets)
+        {
+            Assert.DoesNotContain(values, value => value.Contains(secret, StringComparison.OrdinalIgnoreCase));
+        }
     }
 }

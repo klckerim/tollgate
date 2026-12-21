@@ -22,6 +22,8 @@ public sealed class RequestOutcome
 
 public static class RequestMetrics
 {
+    private const string ClientDisconnected = ChatCompletionHandler.ClientDisconnected;
+
     /// <summary>Records <paramref name="outcome"/> for the request, if it is one <c>weir.requests</c> counts.</summary>
     public static void SetOutcome(this HttpContext context, string outcome)
     {
@@ -59,10 +61,29 @@ public static class RequestMetrics
             finally
             {
                 var tenant = context.Features.Get<AuthenticatedTenant>()?.Name;
-                metrics.RequestCompleted(
-                    tenant, outcome.Alias, failed ? "internal_error" : outcome.Outcome ?? FromStatus(context.Response.StatusCode));
+                metrics.RequestCompleted(tenant, outcome.Alias, Resolve(context, outcome, failed));
             }
         });
+    }
+
+    /// <summary>
+    /// A client that left before anything named an outcome (for example while its body was read) is
+    /// <c>client_disconnected</c>, like the log's 499. An exception that escaped the error handler (the response had
+    /// started) is <c>internal_error</c>, even after a billed success: the client didn't get the whole answer.
+    /// </summary>
+    private static string Resolve(HttpContext context, RequestOutcome outcome, bool failed)
+    {
+        if (outcome.Outcome is null && context.RequestAborted.IsCancellationRequested)
+        {
+            return ClientDisconnected;
+        }
+
+        if (failed)
+        {
+            return context.RequestAborted.IsCancellationRequested ? ClientDisconnected : "internal_error";
+        }
+
+        return outcome.Outcome ?? FromStatus(context.Response.StatusCode);
     }
 
     /// <summary>For answers nothing named an outcome for, such as a 404 for an unknown <c>/v1</c> route.</summary>

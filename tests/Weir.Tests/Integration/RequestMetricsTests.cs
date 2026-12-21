@@ -139,6 +139,26 @@ public sealed class RequestMetricsTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Client_that_leaves_is_counted_as_client_disconnected()
+    {
+        var called = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var gateway = await BudgetGateway.StartAsync(postgres, new FakeProvider().Hang(called));
+        using var requests = new MetricRecorder(gateway.Services, WeirMetrics.MeterName, Instrument);
+        using var leave = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+
+        var sending = gateway.PostAsync(cancellationToken: leave.Token);
+        await called.Task.WaitAsync(BudgetGateway.WaitLimit, CancellationToken);
+        await leave.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending);
+
+        // The server finishes on its own after the client gave up.
+        Assert.Equal("client_disconnected", (await gateway.WaitForLogRowAsync()).ErrorCode);
+        var measurement = await WaitForSingleAsync(requests);
+        Assert.Equal("client_disconnected", measurement.Tag("weir.outcome"));
+        Assert.Equal("fast", measurement.Tag("weir.alias"));
+    }
+
+    [Fact]
     public async Task Health_requests_are_not_counted()
     {
         await using var app = new WeirAppFactory(WeirAppFactory.UnreachableDatabase, TestSettings.Gateway());
@@ -151,6 +171,17 @@ public sealed class RequestMetricsTests(PostgresFixture postgres)
 
         Assert.Equal(HttpStatusCode.OK, live.StatusCode);
         Assert.Empty(requests.Measurements);
+    }
+
+    private static async Task<Measurement> WaitForSingleAsync(MetricRecorder recorder)
+    {
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        while (recorder.Measurements.Count == 0 && deadline.Elapsed < BudgetGateway.WaitLimit)
+        {
+            await Task.Delay(50, CancellationToken);
+        }
+
+        return Assert.Single(recorder.Measurements);
     }
 
     private sealed class BrokenTimeProvider : TimeProvider

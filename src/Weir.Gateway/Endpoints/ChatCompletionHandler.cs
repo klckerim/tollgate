@@ -170,6 +170,9 @@ public sealed partial class ChatCompletionHandler(
         Reservation? held = reservation;
         // The attempt in flight, until its outcome has been applied to the budget.
         UpstreamAttempt? attempt = null;
+        // Why the previous target was left; counted in weir.fallbacks only once the next target is really tried, so a
+        // request that ends between targets (client gone, deadline, budget refused) counts no fallback.
+        (string Provider, string Reason)? leaving = null;
         var finished = false;
         try
         {
@@ -209,6 +212,12 @@ public sealed partial class ChatCompletionHandler(
                     held = again!;
                 }
 
+                if (leaving is { } left)
+                {
+                    metrics.FallbackTaken(call.Alias!, left.Provider, left.Reason);
+                    leaving = null;
+                }
+
                 attempt = forwarder.Prepare(target, request.Body);
                 var previousTarget = call.Target;
                 call.Target = target;
@@ -223,11 +232,7 @@ public sealed partial class ChatCompletionHandler(
                     call.Attempts--;
                     attempt = null;
                     LogCircuitOpen(logger, target.Provider);
-                    if (index < targets.Count - 1)
-                    {
-                        metrics.FallbackTaken(call.Alias!, target.Provider, AttemptMetrics.FallbackReason(result));
-                    }
-
+                    leaving = (target.Provider, AttemptMetrics.FallbackReason(result));
                     continue;
                 }
 
@@ -261,10 +266,10 @@ public sealed partial class ChatCompletionHandler(
                             var billed = reported ?? estimated;
                             call.FallbackUsed = index > 0;
                             finished = true;
-                            RecordBilled(call, target, billed);
                             var remaining = await SettleAsync(call, held, billed.Total, Log(
                                 call, upstream.StatusCode, errorCode: null, billed, usageEstimated: reported is null,
                                 prices.CostUsd(target, billed)));
+                            RecordBilled(call, target, billed);
                             return new UpstreamResult(upstream, target, call.Attempts, remaining);
                         }
 
@@ -284,7 +289,7 @@ public sealed partial class ChatCompletionHandler(
                         return UpstreamInvalidResponse.ToResult();
 
                     case AttemptAction.Fallback when index < targets.Count - 1:
-                        metrics.FallbackTaken(call.Alias!, target.Provider, AttemptMetrics.FallbackReason(result));
+                        leaving = (target.Provider, AttemptMetrics.FallbackReason(result));
                         if (decision.Budget == AttemptBudget.SettleEstimate)
                         {
                             await SettleBilledAttemptAsync(call, held, target, estimated);
@@ -401,13 +406,12 @@ public sealed partial class ChatCompletionHandler(
         }
 
         var cost = call.Target is { } target ? prices.CostUsd(target, estimated) : null;
+        await SettleAsync(
+            call, reservation, estimated.Total, Log(call, statusCode, errorCode, estimated, usageEstimated: true, cost));
         if (call.Target is { } billedTarget)
         {
             RecordBilled(call, billedTarget, estimated);
         }
-
-        await SettleAsync(
-            call, reservation, estimated.Total, Log(call, statusCode, errorCode, estimated, usageEstimated: true, cost));
     }
 
     /// <summary>

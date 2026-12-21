@@ -43,6 +43,16 @@ public sealed class AttemptMetricsTests
         Assert.Equal("cancelled", AttemptMetrics.ErrorType(new AttemptResult(AttemptOutcome.Cancelled, true), null));
     }
 
+    [Theory]
+    [InlineData(600)]
+    [InlineData(999)]
+    [InlineData(42)]
+    public void Error_type_of_a_status_outside_http_is_unknown(int status)
+    {
+        // A provider can send any three digits; each would otherwise be a new series of the histogram.
+        Assert.Equal("unknown", AttemptMetrics.ErrorType(Responded(status), AttemptDecision.ForResponse(status, ResponseBody.Other)));
+    }
+
     private static AttemptResult Responded(int status) =>
         new(AttemptOutcome.Responded, RequestSent: true, new UpstreamResponse(status, "application/json", null, "{}"u8.ToArray()));
 }
