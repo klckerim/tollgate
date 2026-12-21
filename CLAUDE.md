@@ -1,6 +1,6 @@
-# CLAUDE.md — Tollgate
+# CLAUDE.md — Weir
 
-Tollgate is a small OpenAI-compatible LLM gateway in .NET: per-app API keys, daily token budgets, rate limits, provider fallback, usage and cost logging.
+Weir is a small OpenAI-compatible LLM gateway in .NET: per-app API keys, daily token budgets, rate limits, provider fallback, usage and cost logging.
 
 Read these before working:
 - `SPEC.md` — what to build, scope per milestone, acceptance criteria. **Source of truth.**
@@ -18,19 +18,19 @@ Read these before working:
 
 ## Commands
 - Build: `dotnet build`
-- Test: `dotnet test --solution Tollgate.slnx` (Docker must be running for Testcontainers). One test: `dotnet test --solution Tollgate.slnx --filter-method "*.Live_health_check_returns_200"`.
+- Test: `dotnet test --solution Weir.slnx` (Docker must be running for Testcontainers). One test: `dotnet test --solution Weir.slnx --filter-method "*.Live_health_check_returns_200"`.
   - Tests run on Microsoft.Testing.Platform (`global.json` → `test.runner`) because xunit.v3 4.x is MTP-based and the .NET 10 SDK no longer runs MTP projects through VSTest; pass `--solution` / `--project`, not a positional path.
 - Full local check: `scripts/verify.sh full` (same as CI); `scripts/verify.sh fast` = format + build only.
-- Run locally: `dotnet run --project src/Tollgate.AppHost` (gateway + PostgreSQL + MockProvider, Aspire dashboard). Building the AppHost needs the Aspire CLI bundle in `~/.aspire`; `scripts/verify.sh` installs it on first run (~370 MB).
+- Run locally: `dotnet run --project src/Weir.AppHost` (gateway + PostgreSQL + MockProvider, Aspire dashboard). Building the AppHost needs the Aspire CLI bundle in `~/.aspire`; `scripts/verify.sh` installs it on first run (~370 MB).
 - Create a tenant in the local AppHost database (AppHost running; PostgreSQL on `localhost:55432`, password generated once and kept in the AppHost's secrets, which `aspire secret` reads; the AppHost runs as `Production`):
   ```sh
-  ConnectionStrings__tollgate="Host=localhost;Port=55432;Database=tollgate;Username=postgres;Password=$(dotnet dnx --yes aspire.cli@17.0.2 -- secret get Parameters:postgres-password --environment Production --apphost src/Tollgate.AppHost/Tollgate.AppHost.csproj)" \
-    dotnet run -v q --project src/Tollgate.Gateway -- tenants create --name demo --daily-limit 200000 --rpm 60 --aliases mock
+  ConnectionStrings__weir="Host=localhost;Port=55432;Database=weir;Username=postgres;Password=$(dotnet dnx --yes aspire.cli@17.0.2 -- secret get Parameters:postgres-password --environment Production --apphost src/Weir.AppHost/Weir.AppHost.csproj)" \
+    dotnet run -v q --project src/Weir.Gateway -- tenants create --name demo --daily-limit 200000 --rpm 60 --aliases mock
   ```
-  - Also `tenants deactivate --name <name>` and `tenants list`. Aliases must exist in `Tollgate:Aliases`; in Development, `appsettings.Development.json` defines the `mock` alias (MockProvider, step 9). stdout carries only the new key (`-v q` keeps `dotnet run`'s banner off stdout, so `KEY=$(…)` works); messages go to stderr; exit codes 0 ok, 1 failed, 2 bad arguments. The CLI never migrates: start the gateway once first. Keep `aspire.cli@<version>` in step with the Aspire packages.
-  - The gateway's `launchSettings.json` sets `ASPNETCORE_ENVIRONMENT=Development`, so `dotnet run` also reads its user-secrets (e.g. `ConnectionStrings:tollgate`).
+  - Also `tenants deactivate --name <name>` and `tenants list`. Aliases must exist in `Weir:Aliases`; in Development, `appsettings.Development.json` defines the `mock` alias (MockProvider, step 9). stdout carries only the new key (`-v q` keeps `dotnet run`'s banner off stdout, so `KEY=$(…)` works); messages go to stderr; exit codes 0 ok, 1 failed, 2 bad arguments. The CLI never migrates: start the gateway once first. Keep `aspire.cli@<version>` in step with the Aspire packages.
+  - The gateway's `launchSettings.json` sets `ASPNETCORE_ENVIRONMENT=Development`, so `dotnet run` also reads its user-secrets (e.g. `ConnectionStrings:weir`).
 - Format check: `dotnet format --verify-no-changes`
-- Add a migration: `dotnet tool restore` once, then `dotnet ef migrations add <Name> --project src/Tollgate.Gateway --output-dir Data/Migrations`. `Migrations_are_up_to_date_with_the_model` fails if the model changes without one.
+- Add a migration: `dotnet tool restore` once, then `dotnet ef migrations add <Name> --project src/Weir.Gateway --output-dir Data/Migrations`. `Migrations_are_up_to_date_with_the_model` fails if the model changes without one.
 
 ## Stack and allowed packages
 - .NET 10 (LTS) pinned in `global.json`, latest C#, ASP.NET Core Minimal APIs, `System.Text.Json` only.
@@ -57,7 +57,7 @@ Read these before working:
 - Errors returned to clients use the OpenAI error shape (SPEC §5.1).
 
 ## Never
-- Never log or store prompt/completion content, Tollgate API keys or provider keys.
+- Never log or store prompt/completion content, Weir API keys or provider keys.
 - Never forward the client's `Authorization` header upstream. Upstream headers are an allow-list (ADR-0001).
 - Never retry the same provider for a chat completion — it can bill twice. Falling back to the next target is the only retry (SPEC §5.5).
 - Never settle or release a reservation against "today": always use the day stored with the reservation (SPEC §5.4).

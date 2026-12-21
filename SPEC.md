@@ -1,4 +1,4 @@
-# Tollgate — a small, defensible LLM gateway in .NET
+# Weir — a small, defensible LLM gateway in .NET
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
@@ -15,21 +15,21 @@ Apps that call LLM APIs directly all run into the same four problems:
 - **No visibility.** Nobody can answer "which feature costs how much, at what latency?"
 - **Hard-coded model choice.** Moving a feature to a cheaper model means a code change and a deploy in every app.
 
-## 2. What Tollgate does
+## 2. What Weir does
 
 An OpenAI-compatible HTTP endpoint between apps and LLM providers. Apps change only their **base URL** and **API key**. Each app (or feature) is a **tenant** with its own key, budget and limits.
 
 For each request, in this order:
 
-1. **Authenticate** the tenant by its Tollgate API key.
+1. **Authenticate** the tenant by its Weir API key.
 2. **Rate-limit** the tenant (requests per minute).
 3. **Validate** the request and **resolve** the model alias to an ordered list of provider targets. Invalid requests are rejected here, before any tokens are reserved.
 4. **Reserve** an estimated number of tokens against the tenant's daily budget; refuse if that would exceed it.
 5. **Attempt** the targets in order; on 429 / 5xx / timeout (full rules in §5.5), fall back to the next one.
 6. **Settle** the budget with the actual usage reported by the provider (or **release** the reservation if nothing was billed), and write the usage log — in one transaction.
-7. **Respond** with the provider's body plus `x-tollgate-*` headers.
+7. **Respond** with the provider's body plus `x-weir-*` headers.
 
-Tollgate never stores or logs prompt or completion content.
+Weir never stores or logs prompt or completion content.
 
 ## 3. Why build it instead of adopting LiteLLM or Azure API Management?
 
@@ -78,7 +78,7 @@ Explicitly out:
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/v1/chat/completions` | OpenAI request/response shape. `model` must be an alias allowed for the tenant. |
-| GET | `/v1/models` | OpenAI list shape: `{"object":"list","data":[{"id":"fast","object":"model","owned_by":"tollgate"}]}` — only the tenant's allowed aliases that exist in configuration. Counts against the tenant's RPM; writes no `request_log` row. |
+| GET | `/v1/models` | OpenAI list shape: `{"object":"list","data":[{"id":"fast","object":"model","owned_by":"weir"}]}` — only the tenant's allowed aliases that exist in configuration. Counts against the tenant's RPM; writes no `request_log` row. |
 | GET | `/health/live` | Process is up. Used as the Container Apps liveness probe. |
 | GET | `/health/ready` | Database reachable. Used as the readiness probe. |
 
@@ -93,7 +93,7 @@ Request handling:
 
 Response:
 - Return the provider's JSON body unchanged, with the provider's status code. Provider response headers are an allow-list: `Content-Type`, plus `Retry-After` on a passed-through 4xx.
-- On every response that came from a provider (2xx or a passed-through 4xx), add `x-tollgate-provider`, `x-tollgate-model`, `x-tollgate-attempts`. On 2xx only, add `x-tollgate-budget-remaining` = max(0, limit − used − reserved) after settlement. Under concurrent load it is a snapshot, not an exact figure.
+- On every response that came from a provider (2xx or a passed-through 4xx), add `x-weir-provider`, `x-weir-model`, `x-weir-attempts`. On 2xx only, add `x-weir-budget-remaining` = max(0, limit − used − reserved) after settlement. Under concurrent load it is a snapshot, not an exact figure.
 - `attempts` (header and log) = the number of upstream calls actually made; targets skipped because their circuit is open don't count. `fallback_used` = the response came from a target other than the first in the alias's list, including when the first was skipped.
 
 Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code": "..."}}`:
@@ -108,7 +108,7 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 | 413 | `invalid_request_error` | `payload_too_large` | Body larger than `MaxRequestBodyBytes`. Only for the body size; an estimate over the daily limit stays 400. |
 | 429 | `rate_limit_error` | `rate_limited` | Tenant RPM exceeded (with `Retry-After`) |
 | 429 | `rate_limit_error` | `budget_exceeded` | Daily token budget would be exceeded (with `Retry-After` until next UTC midnight) |
-| 500 | `api_error` | `internal_error` | Unhandled error inside Tollgate; any reservation is released |
+| 500 | `api_error` | `internal_error` | Unhandled error inside Weir; any reservation is released |
 | 502 | `api_error` | `upstream_unavailable` | All attempted targets failed (including a mix of failed and circuit-skipped targets), or the overall deadline expired |
 | 502 | `api_error` | `upstream_invalid_response` | A provider returned 2xx with a body that isn't a JSON object. No fallback; the estimate is settled (§5.4) |
 | 503 | `api_error` | `upstream_circuit_open` | Every target was skipped because its circuit is open; no upstream call was made (with `Retry-After` = `CircuitBreaker.BreakSeconds`, an upper bound) |
@@ -116,10 +116,10 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 | provider's 4xx | passed through | passed through | The request itself is invalid (§5.5); no fallback. A body that isn't JSON is wrapped in the OpenAI shape with `type` = `invalid_request_error`, `code` = `upstream_client_error`. |
 
 ### 5.2 Tenants and keys
-- Key format: `tg_` + 32 URL-safe base64 characters (24 bytes from a cryptographic RNG). Shown once at creation.
-- Stored: SHA-256 hash + the key's first 8 characters for display (`tg_` + 5 random characters). Lookup by hash. A fast hash is enough because keys are high-entropy random strings; slow hashes (bcrypt, Argon2) exist for low-entropy passwords.
+- Key format: `wr_` + 32 URL-safe base64 characters (24 bytes from a cryptographic RNG). Shown once at creation.
+- Stored: SHA-256 hash + the key's first 8 characters for display (`wr_` + 5 random characters). Lookup by hash. A fast hash is enough because keys are high-entropy random strings; slow hashes (bcrypt, Argon2) exist for low-entropy passwords.
 - Tenant fields: `name`, `daily_token_limit`, `rpm_limit`, `allowed_aliases`, `is_active`.
-- v0: tenants are managed with CLI commands in the gateway project, e.g. `dotnet run --project src/Tollgate.Gateway -- tenants create --name demo --daily-limit 200000 --rpm 60 --aliases fast`, plus `tenants deactivate --name <name>` and `tenants list`. They use the configured connection string. No admin API.
+- v0: tenants are managed with CLI commands in the gateway project, e.g. `dotnet run --project src/Weir.Gateway -- tenants create --name demo --daily-limit 200000 --rpm 60 --aliases fast`, plus `tenants deactivate --name <name>` and `tenants list`. They use the configured connection string. No admin API.
   - `create` validates the aliases against configuration and prints the key once, to standard output only — never through the logger.
   - The CLI does not run migrations; against a database without the schema it fails with a clear error.
 - Valid tenant lookups are cached in memory for 60 s, so a deactivated key can keep working for up to 60 s.
@@ -154,11 +154,11 @@ Day = UTC calendar day. Table: `daily_usage(tenant_id, day, used_tokens, reserve
    **The reservation remembers its `day`.** Settle and release always use that day, never "today" — a request reserved at 23:59:59 and finished at 00:00:01 must settle on the day it reserved.
 3. **Settle** on success: `reserved -= estimate`, `used += actual`, where actual = `usage.prompt_tokens + usage.completion_tokens` from the provider response. If `usage` is missing, use the estimate and log `usage_estimated = true`.
    A 2xx whose body isn't a JSON object is settled the same way (estimate, `usage_estimated = true`) and answered with `502 upstream_invalid_response`. The provider did the work and most likely billed it, so this errs toward over-counting, and there is no fallback (it could bill twice, §5.5).
-4. **Release** when nothing was billed (all targets failed or were skipped, the deadline expired, the provider rejected the request with a client error, the client disconnected, or Tollgate itself failed): `reserved -= estimate`.
+4. **Release** when nothing was billed (all targets failed or were skipped, the deadline expired, the provider rejected the request with a client error, the client disconnected, or Weir itself failed): `reserved -= estimate`.
 
-Settle/release and the usage-log insert run in **one transaction**, so the budget and the log can't disagree. It is sent as one database round trip (e.g. one Npgsql batch); the settle `UPDATE … RETURNING used_tokens, reserved_tokens` yields `x-tollgate-budget-remaining` without another query.
+Settle/release and the usage-log insert run in **one transaction**, so the budget and the log can't disagree. It is sent as one database round trip (e.g. one Npgsql batch); the settle `UPDATE … RETURNING used_tokens, reserved_tokens` yields `x-weir-budget-remaining` without another query.
 Settle, release and the usage-log write use `CancellationToken.None` with their own short timeout: they must complete even if the client has disconnected.
-If that transaction fails, the client still gets the provider's response (the work is done); the error is logged and counted (`tollgate.settle.failures`), and the reservation stays in place. Failing toward over-counting is the safe direction.
+If that transaction fails, the client still gets the provider's response (the work is done); the error is logged and counted (`weir.settle.failures`), and the reservation stays in place. Failing toward over-counting is the safe direction.
 
 **Why this is safe under concurrency:** with PostgreSQL's default READ COMMITTED isolation, requests for the same `(tenant_id, day)` serialize on that row. If the row exists, a second statement waits for the first transaction's row lock, then evaluates the `DO UPDATE … WHERE` against the latest committed row version. If the row doesn't exist yet, one `INSERT` wins; the other hits the conflict and takes the `DO UPDATE` path against the winner's row. Two requests therefore cannot both pass the check on stale values. **This must be proven by tests** (§7, criterion 8, including the race for the day's first row), not assumed.
 
@@ -166,11 +166,11 @@ If that transaction fails, the client still gets the provider's response (the wo
 
 Providers: primary is Groq, secondary is Google Gemini through its OpenAI-compatible endpoint — two different companies, so fallback isolates real failures. Model ids and prices are filled in at build step 4 against the providers' current documentation. Tests use fakes for both.
 
-Configuration (`appsettings.json`; secrets from environment variables such as `Tollgate__Providers__primary__ApiKey`, locally from user-secrets):
+Configuration (`appsettings.json`; secrets from environment variables such as `Weir__Providers__primary__ApiKey`, locally from user-secrets):
 
 ```json
 {
-  "Tollgate": {
+  "Weir": {
     "Providers": {
       "primary":   { "BaseUrl": "https://api.groq.com/openai/v1", "ApiKey": "<from env / user-secrets>" },
       "secondary": { "BaseUrl": "https://generativelanguage.googleapis.com/v1beta/openai/", "ApiKey": "<from env / user-secrets>" },
@@ -215,11 +215,11 @@ Decision per attempt:
 
 - **No same-provider retries in v0.** Retrying an LLM call can bill twice; falling back to the next target is the only retry.
 - Each provider has its own named `HttpClient` (`HttpClient.Timeout` disabled, redirects not followed, automatic response decompression so `usage` can be parsed) with a resilience pipeline: circuit breaker wrapping a per-attempt timeout, so timeouts count as failures. The breaker counts what the table above marks.
-- The Aspire ServiceDefaults template adds a standard resilience handler (which retries) to every `HttpClient`. Tollgate removes it; provider clients carry only their own pipeline.
+- The Aspire ServiceDefaults template adds a standard resilience handler (which retries) to every `HttpClient`. Weir removes it; provider clients carry only their own pipeline.
 - `BaseUrl` is normalized to end with `/`, and requests use the relative path `chat/completions`, so both `…/openai/v1` and `…/v1beta/openai/` resolve correctly.
 - An overall deadline (default 60 s) covers all attempts. When it expires → 502, release.
 - All timeouts and breaker settings come from configuration; tests use small values.
-- Upstream request headers are an allow-list: `Content-Type: application/json`, `Accept: application/json`, `User-Agent: Tollgate/<version>`, `Authorization: Bearer <provider key>` (only when the provider has a key), and W3C trace context (`traceparent`, `tracestate`) added by HttpClient instrumentation. The client's `Authorization` header and all other client headers are never forwarded (ADR-0001).
+- Upstream request headers are an allow-list: `Content-Type: application/json`, `Accept: application/json`, `User-Agent: Weir/<version>`, `Authorization: Bearer <provider key>` (only when the provider has a key), and W3C trace context (`traceparent`, `tracestate`) added by HttpClient instrumentation. The client's `Authorization` header and all other client headers are never forwarded (ADR-0001).
 - Upstream error response bodies are never logged; they can echo request content.
 - If the client disconnects, the upstream call is cancelled and the reservation released (with `CancellationToken.None`, §5.4).
 
@@ -230,19 +230,19 @@ Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_
 - Never store prompt/completion content or any key.
 - `estimated_tokens` is the reservation estimate, recorded so the gap between estimate and actual usage can be measured (§12, §13).
 - Cost = tokens × price from `Pricing` at request time.
-- Written in the same transaction as settle/release (§5.4), **before** the response is returned. This keeps tests deterministic and the `x-tollgate-budget-remaining` header accurate, at the cost of one database round trip per request (v1 may move it to a background channel if measurements justify it).
+- Written in the same transaction as settle/release (§5.4), **before** the response is returned. This keeps tests deterministic and the `x-weir-budget-remaining` header accurate, at the cost of one database round trip per request (v1 may move it to a background channel if measurements justify it).
 - Requests rejected before a reservation is made get a plain insert. If that insert fails, the error is logged and the response is unchanged.
 
 ### 5.7 Observability
 - OpenTelemetry traces (ASP.NET Core, HttpClient, Npgsql), metrics and logs via Aspire ServiceDefaults.
-- Custom metrics, meter `Tollgate`:
-  - `tollgate.requests` (counter: tenant, alias, outcome)
-  - `tollgate.tokens` (counter: tenant, provider, model, type = input | output)
-  - `tollgate.cost.usd` (counter: tenant, provider, model)
-  - `tollgate.fallbacks` (counter: alias, from_provider, reason)
-  - `tollgate.upstream.duration` (histogram: provider, model)
-  - `tollgate.settle.failures` (counter)
-- `tollgate.requests` also counts requests that get no log row (401, `rate_limited`).
+- Custom metrics, meter `Weir`:
+  - `weir.requests` (counter: tenant, alias, outcome)
+  - `weir.tokens` (counter: tenant, provider, model, type = input | output)
+  - `weir.cost.usd` (counter: tenant, provider, model)
+  - `weir.fallbacks` (counter: alias, from_provider, reason)
+  - `weir.upstream.duration` (histogram: provider, model)
+  - `weir.settle.failures` (counter)
+- `weir.requests` also counts requests that get no log row (401, `rate_limited`).
 - Where they fit, follow the OpenTelemetry GenAI semantic conventions (e.g. `gen_ai.client.token.usage`). Check their current status before naming metrics.
 - Local: Aspire dashboard. Production: Azure Monitor / Application Insights — watch the free ingestion allowance.
 
@@ -269,7 +269,7 @@ Integration tests: WebApplicationFactory + Testcontainers PostgreSQL + in-proces
 4. The upstream request carries the provider's key and never the client's key; only allow-listed headers are forwarded; `model` is rewritten to the target model id; unknown body fields arrive unchanged.
 
 **Budget and usage log**
-5. Valid request → 200, provider body unchanged, `x-tollgate-*` headers present, exactly one log row, `used_tokens` = actual usage, `reserved_tokens` back to 0.
+5. Valid request → 200, provider body unchanged, `x-weir-*` headers present, exactly one log row, `used_tokens` = actual usage, `reserved_tokens` back to 0.
 6. Budget exhausted → 429 `budget_exceeded` with `Retry-After`; the fake provider received no call.
 7. A single request whose estimate exceeds the daily limit → 400 `invalid_request`.
 8. **Concurrency** (real PostgreSQL): the budget fits exactly N requests at the estimate (computed with the app's own estimator); the fake returns usage equal to the estimate; fire 10×N requests in parallel → exactly N succeed, the rest get 429 `budget_exceeded`, `used_tokens` = N × estimate, `reserved_tokens` = 0. The same holds when the burst is the day's first traffic and no `daily_usage` row exists yet.
@@ -300,7 +300,7 @@ One deployable ASP.NET Core app (Minimal APIs) + MockProvider + PostgreSQL. Feat
 
 ```
 src/
-  Tollgate.Gateway/
+  Weir.Gateway/
     Auth/          API key authentication handler, tenant cache, key generation
     Budget/        estimator, reserve / settle / release (explicit SQL)
     Routing/       alias resolution, attempt loop, fallback rules
@@ -309,11 +309,11 @@ src/
     Endpoints/     /v1/chat/completions, /v1/models, health
     Data/          DbContext, migrations
     Cli/           tenants create | deactivate | list
-  Tollgate.MockProvider/
-  Tollgate.AppHost/          Aspire: gateway + PostgreSQL + MockProvider
-  Tollgate.ServiceDefaults/  OpenTelemetry, health checks
+  Weir.MockProvider/
+  Weir.AppHost/          Aspire: gateway + PostgreSQL + MockProvider
+  Weir.ServiceDefaults/  OpenTelemetry, health checks
 tests/
-  Tollgate.Tests/            Unit/ and Integration/
+  Weir.Tests/            Unit/ and Integration/
 load/                        k6 scripts
 docs/adr/
 ```

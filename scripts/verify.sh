@@ -27,17 +27,17 @@ if [[ "$(cut -d+ -f1 "$aspire_home/.aspire-bundle-version" 2>/dev/null)" != "$as
 fi
 
 echo "==> restore"
-dotnet restore Tollgate.slnx --nologo
+dotnet restore Weir.slnx --nologo
 
 echo "==> format"
-dotnet format Tollgate.slnx --verify-no-changes --no-restore
+dotnet format Weir.slnx --verify-no-changes --no-restore
 
 echo "==> build"
-dotnet build Tollgate.slnx --no-restore --nologo
+dotnet build Weir.slnx --no-restore --nologo
 
 if [[ "$mode" == "full" ]]; then
   echo "==> test"
-  dotnet test --solution Tollgate.slnx --no-build
+  dotnet test --solution Weir.slnx --no-build
 fi
 
 echo "==> verify $mode: OK"

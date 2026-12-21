@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Weir.AppHost/Weir.AppHost.csproj" />
+    <Project Path="src/Weir.Gateway/Weir.Gateway.csproj" />
+    <Project Path="src/Weir.ServiceDefaults/Weir.ServiceDefaults.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Weir.Tests/Weir.Tests.csproj" />
+  </Folder>
+</Solution>
