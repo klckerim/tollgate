@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.3 · Owner: Kerim · Last updated: 2026-12-21
+Status: Draft v0.4 · Owner: Kerim · Last updated: 2026-12-21
 
 ---
 
@@ -21,7 +21,7 @@ An OpenAI-compatible HTTP endpoint between apps and LLM providers. Apps change o
 
 For each request, in this order:
 
-1. **Authenticate** the tenant by its Weir API key.
+1. **Authenticate** the tenant by its Weir API key, after a per-IP limit that protects the key lookup (§5.3).
 2. **Rate-limit** the tenant (requests per minute).
 3. **Validate** the request and **resolve** the model alias to an ordered list of provider targets. Invalid requests are rejected here, before any tokens are reserved.
 4. **Reserve** an estimated number of tokens against the tenant's daily budget; refuse if that would exceed it.
@@ -47,6 +47,7 @@ In:
 - `POST /v1/chat/completions` (OpenAI-compatible, **non-streaming**)
 - `GET /v1/models` (aliases the calling tenant may use)
 - API key auth (hashed keys), per-tenant RPM limit, per-tenant daily token budget (reserve → settle)
+- Per-IP request limit in front of authentication, with the client IP taken from forwarded headers only behind an explicitly trusted proxy
 - Model aliases with ordered fallback targets, per-provider circuit breaker
 - Usage log, OpenTelemetry traces and metrics
 - MockProvider app (local runs; deployed for demos in v1)
@@ -64,7 +65,7 @@ Explicitly out:
 - Public demo page: demo key with a tiny budget + **chaos button** that switches the deployed MockProvider into failure mode, so fallback is visible live
 - k6 load-test results published in the README
 - Infrastructure as code (Bicep); migrations run by the pipeline instead of at startup
-- Per-IP limit for unauthenticated requests; usage-log retention job
+- Usage-log retention job
 
 ### v2 — maybe
 - Redis-backed distributed rate limiting and budgets (multi-replica)
@@ -92,6 +93,7 @@ Request handling:
 - `stream: true` → 400.
 
 Response:
+- An upstream response body is read up to `MaxResponseBodyBytes` (config, default 16 MiB) and no further. The status code is read before the body, so an oversized body is classified by its status: with a 2xx it is handled like a 2xx whose body isn't a JSON object (`502 upstream_invalid_response`, no fallback, settled at the estimate — the provider did the work, §5.4); with any other status it is an attempt failure (next target, §5.5).
 - Return the provider's JSON body unchanged, with the provider's status code. Provider response headers are an allow-list: `Content-Type`, plus `Retry-After` on a passed-through 4xx.
 - On every response that came from a provider (2xx or a passed-through 4xx), add `x-weir-provider`, `x-weir-model`, `x-weir-attempts`. On 2xx only, add `x-weir-budget-remaining` = max(0, limit − used − reserved) after settlement. Under concurrent load it is a snapshot, not an exact figure.
 - `attempts` (header and log) = the number of upstream calls actually made; targets skipped because their circuit is open don't count. `fallback_used` = the response came from a target other than the first in the alias's list, including when the first was skipped.
@@ -106,13 +108,13 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 | 403 | `permission_error` | `model_not_allowed` | Alias exists but is not allowed for this tenant |
 | 404 | `not_found_error` | `model_not_found` | Unknown alias |
 | 413 | `invalid_request_error` | `payload_too_large` | Body larger than `MaxRequestBodyBytes`. Only for the body size; an estimate over the daily limit stays 400. |
-| 429 | `rate_limit_error` | `rate_limited` | Tenant RPM exceeded (with `Retry-After`) |
+| 429 | `rate_limit_error` | `rate_limited` | Tenant RPM exceeded, or the client IP's limit exceeded before authentication (§5.3) (with `Retry-After`) |
 | 429 | `rate_limit_error` | `budget_exceeded` | Daily token budget would be exceeded (with `Retry-After` until next UTC midnight) |
 | 500 | `api_error` | `internal_error` | Unhandled error inside Weir; any reservation is released |
 | 502 | `api_error` | `upstream_unavailable` | All attempted targets failed (including a mix of failed and circuit-skipped targets), or the overall deadline expired |
 | 502 | `api_error` | `upstream_invalid_response` | A provider returned 2xx with a body that isn't a JSON object. No fallback; the estimate is settled (§5.4) |
 | 503 | `api_error` | `upstream_circuit_open` | Every target was skipped because its circuit is open; no upstream call was made (with `Retry-After` = `CircuitBreaker.BreakSeconds`, an upper bound) |
-| 503 | `api_error` | `service_unavailable` | Database unreachable during authentication or reservation. Fails closed: nothing goes upstream unmetered |
+| 503 | `api_error` | `service_unavailable` | Database unreachable during authentication or reservation, or the tenant lookup exceeded `TenantCache.LookupTimeoutSeconds`. Fails closed: nothing goes upstream unmetered |
 | provider's 4xx | passed through | passed through | The request itself is invalid (§5.5); no fallback. A body that isn't JSON is wrapped in the OpenAI shape with `type` = `invalid_request_error`, `code` = `upstream_client_error`. |
 
 ### 5.2 Tenants and keys
@@ -125,12 +127,32 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 - Valid tenant lookups are cached in memory for 60 s, so a deactivated key can keep working for up to 60 s.
 - Unknown keys are cached negatively in a **separate**, size-limited `MemoryCache` (`SizeLimit`, default 10,000 entries) with a short TTL (default 10 s), keyed by the key's hash, never the key itself. It is separate so a flood of bad keys can't evict valid tenants. Beyond the size limit, lookups go to the database. An unbounded negative cache would be a memory DoS vector (§12). Both limits come from configuration.
 - Database unreachable on a cache miss → `503 service_unavailable`, not 401.
+- A tenant lookup on a cache miss has its own timeout, `TenantCache.LookupTimeoutSeconds` (default 2 s). When it expires → `503 service_unavailable`. A slow database must not hold connections and threads open for every request with an uncached key; failing closed after a short wait bounds that cost.
 
 ### 5.3 Rate limiting
-- ASP.NET Core rate limiter: token bucket partitioned by tenant id, sized from `rpm_limit`. Middleware order: authentication → rate limiter. Applies to `/v1/*` (chat completions and models).
+Middleware order on `/v1/*` (chat completions and models): forwarded headers → **per-IP limiter** → authentication → **per-tenant limiter**. Health endpoints are not limited (probes).
+
+**Per tenant**
+- ASP.NET Core rate limiter: token bucket partitioned by tenant id, sized from `rpm_limit`.
+- A limiter partition keeps the `rpm_limit` it was created with; a changed limit applies after a restart.
+
+**Per IP, before authentication**
+- Why: without it, a flood of distinct, well-formed random keys costs one database lookup each (the negative cache only helps for repeated keys, §5.2).
+- Token bucket partitioned by client IP, `IpRateLimit.PermitsPerMinute` (default 300), applied to every `/v1/*` request before the key is looked up. A request it rejects never reaches the tenant cache or the database. The default is well above a single tenant's RPM so that it bounds abuse, not normal traffic; tenants behind one egress IP share the bucket (§12).
+- IPv4 addresses are partitioned per address, IPv6 addresses per `/64` prefix: one IPv6 client usually controls a whole `/64` and could otherwise rotate addresses for free. IPv4-mapped IPv6 addresses are treated as IPv4. A request without a remote address (in-process hosting) goes to one shared partition.
+- Same 429 `rate_limited` body and `Retry-After` as the per-tenant limit; counted in metrics with its own outcome, no `request_log` row (there is no tenant yet).
+
+**Client IP and forwarded headers**
+- `ForwardedHeaders.Enabled` is `false` by default. Then the partition key is the TCP peer address and `X-Forwarded-*` headers are ignored entirely.
+- When `true`, ASP.NET Core's forwarded-headers middleware runs first in the pipeline and processes only `X-Forwarded-For` and `X-Forwarded-Proto`, with these settings, all from configuration:
+  - `ForwardLimit` = 1: only the rightmost `X-Forwarded-For` entry — the one the trusted proxy appended — is used. Entries a client put to the left of it are ignored, so a client can't choose its own partition.
+  - `KnownNetworks`: CIDR ranges of trusted proxies. The headers are applied only when the immediate peer is inside one of them; otherwise they are ignored and the peer address is used. **Startup fails if `Enabled` is `true` and `KnownNetworks` is empty** — trusting a proxy must be written down, never implied by a default.
+- Azure Container Apps (§9): the container is reachable only through the environment's ingress, and in a Consumption environment without a custom VNet the ingress's source range isn't a documented fixed range. Production therefore sets `KnownNetworks` to `["0.0.0.0/0", "::/0"]` explicitly: the trust boundary is the network path (only the ingress can reach the container), not the peer address. With a custom VNet, use the environment's infrastructure subnet instead. This is only safe while (a) the app has no other way in, (b) `ForwardLimit` stays 1, and (c) the ingress appends the real client address to `X-Forwarded-For` rather than passing a client's value through — checked at deploy (§9).
+- Never enable forwarded headers where clients can reach the app directly: any client could then pick its own IP and bypass the limit.
+
+**Both limiters**
 - Rejections return the OpenAI error body and `Retry-After`. They are counted in metrics only, with no `request_log` row: writing every rejected request to the database would defeat the point of the limiter.
 - In-memory, so correct only with a single replica (v0 runs with max replicas = 1).
-- A limiter partition keeps the `rpm_limit` it was created with; a changed limit applies after a restart.
 
 ### 5.4 Daily token budget — the core
 
@@ -173,8 +195,7 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
   "Weir": {
     "Providers": {
       "primary":   { "BaseUrl": "https://api.groq.com/openai/v1", "ApiKey": "<from env / user-secrets>" },
-      "secondary": { "BaseUrl": "https://generativelanguage.googleapis.com/v1beta/openai/", "ApiKey": "<from env / user-secrets>" },
-      "mock":      { "BaseUrl": "http://mockprovider/v1" }
+      "secondary": { "BaseUrl": "https://generativelanguage.googleapis.com/v1beta/openai/", "ApiKey": "<from env / user-secrets>" }
     },
     "Aliases": {
       "fast":   [ { "Provider": "primary",   "Model": "<model-id>" },
@@ -186,12 +207,20 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
     ],
     "DefaultCompletionReserve": 512,
     "MaxRequestBodyBytes": 4194304,
-    "TenantCache": { "TtlSeconds": 60, "NegativeTtlSeconds": 10, "NegativeSizeLimit": 10000 },
+    "MaxResponseBodyBytes": 16777216,
+    "TenantCache": { "TtlSeconds": 60, "NegativeTtlSeconds": 10, "NegativeSizeLimit": 10000, "LookupTimeoutSeconds": 2 },
+    "IpRateLimit": { "PermitsPerMinute": 300 },
+    "ForwardedHeaders": { "Enabled": false, "ForwardLimit": 1, "KnownNetworks": [] },
     "Timeouts": { "AttemptSeconds": 30, "OverallSeconds": 60 },
     "CircuitBreaker": { "FailureRatio": 0.5, "SamplingSeconds": 30, "MinimumThroughput": 5, "BreakSeconds": 30 }
   }
 }
 ```
+
+- A provider's `BaseUrl` must be absolute `http` or `https`, and **`https` when the provider has an `ApiKey`** (loopback addresses excepted, for local fakes): the key must never travel in clear text. Checked at startup; the app refuses to start otherwise.
+- `MaxResponseBodyBytes` (§5.1) caps how much of an upstream response is buffered, so a misbehaving provider can't exhaust memory.
+- The `mock` provider and alias (MockProvider, §5.8) exist **only in `appsettings.Development.json`**, for local runs. The provider has no key, so `http` is allowed. Production configuration never contains them.
+- `IpRateLimit` and `ForwardedHeaders` are described in §5.3. Production sets `ForwardedHeaders.Enabled = true` and `KnownNetworks` explicitly (§9).
 
 `Pricing` is an array, not a dictionary keyed by model id: model ids can contain `:` or `/`, and `:` is the .NET configuration key separator. A model with no price gets `cost_usd = null` and a warning metric; the request is not failed.
 
@@ -200,7 +229,7 @@ Decision per attempt:
 | Upstream outcome | Action | Breaker failure? |
 |---|---|---|
 | 2xx, body is a JSON object | Return to client, settle | no |
-| 2xx, body isn't a JSON object | `502 upstream_invalid_response`, **no fallback**, settle with the estimate (§5.4). The provider most likely billed; another attempt could bill twice. | no |
+| 2xx, body isn't a JSON object or exceeds `MaxResponseBodyBytes` | `502 upstream_invalid_response`, **no fallback**, settle with the estimate (§5.4). The provider most likely billed; another attempt could bill twice. | no |
 | 429, 408, 5xx | Next target | yes |
 | Timeout / connection error | Next target. Risk: the provider may still bill the timed-out call. Accepted, documented. | yes |
 | 401, 403 | Next target, log `provider_config_error`. The client sent an alias, so a wrong key is our configuration's fault, not the client's. | yes |
@@ -287,6 +316,7 @@ Integration tests: WebApplicationFactory + Testcontainers PostgreSQL + in-proces
 
 **Rate limiting**
 16. RPM exceeded → 429 `rate_limited` with `Retry-After` and the OpenAI error body; no `request_log` row.
+16b. **Per-IP limit:** requests from one client IP beyond `IpRateLimit.PermitsPerMinute` → 429 `rate_limited` with `Retry-After`, without a tenant lookup (an unknown key gets 429, not 401, and the database is not queried). With forwarded headers disabled, `X-Forwarded-For` is ignored. With them enabled and the peer in `KnownNetworks`, varying the client-supplied entries to the left of the proxy's `X-Forwarded-For` entry doesn't change the partition; with the peer outside `KnownNetworks`, the header is ignored. `Enabled = true` with empty `KnownNetworks` fails at startup.
 
 **Delivery**
 17. CI (GitHub Actions) runs format check, build and all tests on every push and PR.
@@ -329,6 +359,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 - Graceful shutdown: `HostOptions.ShutdownTimeout` and the Container Apps termination grace period are both ≥ 65 s, longer than the 60 s overall deadline, so a deploy doesn't cut in-flight requests and leak their reservations.
 - The readiness probe's timeout and failure threshold (or a startup probe) must allow a cold serverless database to wake up; otherwise the replica may never become ready.
 - Cold starts (scale-to-zero app + serverless Postgres) are accepted in v0 and documented.
+- Forwarded headers (§5.3): production sets `Weir__ForwardedHeaders__Enabled=true` and `KnownNetworks` explicitly. After the first deploy, check that the ingress appends the real client address: send more than `IpRateLimit.PermitsPerMinute` requests with a different fake `X-Forwarded-For` value each time — they must hit 429. If they don't, the ingress passes client values through and forwarded headers must be turned off until that is solved.
 - Azure budget alert at $1 is part of the deploy step, not an afterthought.
 
 ## 10. Suggested build order (each step ends green and committed)
@@ -341,7 +372,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 | 4 | Endpoint: provider and alias options, request validation and body limit, alias resolution, forwarding to a single target, `/v1/models` filtered by configured aliases; real model ids and prices | 2, 3, 4 |
 | 5 | Budget + usage log: estimator, reserve / settle / release, single transaction, day rollover, concurrency | 5–10 |
 | 6 | Fallback and circuit breaker | 11–15b |
-| 7 | Rate limiting | 16 |
+| 7 | Rate limiting: per tenant, per IP before authentication, forwarded headers | 16, 16b |
 | 8 | Metrics and OpenTelemetry wiring (verify in the Aspire dashboard) | — |
 | 9 | MockProvider with control endpoint, added to the AppHost; k6 overhead measurement (§6) | — |
 | 10 | Dockerfile, deploy workflow (OIDC), budget alert, README, live `curl` | 18–20 |
@@ -362,6 +393,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 | Why build this instead of using LiteLLM? | §3 |
 | How do you know what each feature costs? | §5.6, §5.7 |
 | Why plain HttpClient instead of a reverse-proxy library? | ADR-0001 |
+| Behind a proxy, how do you get the real client IP without letting clients spoof it? | §5.3 (`ForwardLimit` = 1, explicit `KnownNetworks`), §9 deploy check |
 
 ## 12. Known limitations (v0) — copy into the README
 - **Single replica.** Rate limiter, tenant cache and startup migrations assume one instance. The gateway is a single point of failure.
@@ -373,7 +405,9 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 - **Misleading `Retry-After` near the limit.** `budget_exceeded` points to the next UTC midnight even when only in-flight reservations block the request and would free up sooner.
 - **Revocation delay.** A deactivated key works for up to 60 s (tenant cache).
 - **Rate-limit changes need a restart.** A limiter partition keeps the `rpm_limit` it was created with.
-- **Unauthenticated traffic.** Invalid keys aren't rate-limited. Unknown keys are cached negatively for a short TTL in a size-limited cache, separate from valid tenants so a flood can't evict them. A flood of distinct keys beyond the size limit isn't cached and costs one database lookup each. The cache is bounded deliberately: an unbounded negative cache is a memory DoS vector. (v1: per-IP limit behind forwarded headers.)
+- **Unauthenticated traffic.** A per-IP limit runs before authentication (§5.3), so one client can cost at most `IpRateLimit.PermitsPerMinute` key lookups a minute. A flood spread across many IPs (a botnet) still costs one database lookup per distinct key beyond the negative cache, which is size-limited on purpose (an unbounded negative cache is a memory DoS vector); the tenant lookup timeout (§5.2) bounds how long each one waits.
+- **Shared IPs share a bucket.** Clients behind one NAT or egress IP share the per-IP limit, and IPv6 clients are grouped per `/64`. The default is set well above a single tenant's RPM for that reason.
+- **Client IP depends on the ingress.** In production the client IP comes from `X-Forwarded-For` behind a proxy trusted by configuration (§5.3). If the app ever becomes reachable other than through that proxy, or the proxy stops appending the client address, clients can spoof their IP and bypass the per-IP limit.
 - **Log growth.** `request_log` has no retention job yet; watch the free database storage limit.
 - **Cold starts** from scale-to-zero on both the app and the database.
 

@@ -59,13 +59,14 @@
 - **Step 5.6 requirement (from the user):** the concurrency test must fail only because of budget logic, never because of PostgreSQL's connection limit. How (gateway pooling on in tests vs. higher `max_connections` on the test container) is decided in step 5.
 - Process: after each step `scripts/verify.sh full` → commit → push; 3–5 bullets in `.notes/interview-notes.md` (gitignored, never committed). Notes are up to date through 4.3.
 
-## Awaiting the user's decision (asked in the 4.3 report)
-- **SPEC additions from 3.x–4.x (reported, not yet approved):** `Weir:TenantCache:LookupTimeoutSeconds` (2 s), `Weir:MaxResponseBodyBytes` (16 MiB), "a provider with an API key must use https (loopback excepted)", and the Development-only `mock` alias. Recommendation: keep all of them and add them to SPEC §5.5 / §5.1 in one docs commit.
-- **Pre-auth per-IP limiter:** recommendation is to add it in step 7 with rate limiting (see open questions).
+## SPEC v0.4 (approved by the user, 2026-12-21)
+- `TenantCache:LookupTimeoutSeconds` (2 s), `MaxResponseBodyBytes` (16 MiB), https for providers with a key (loopback excepted) and the Development-only `mock` alias are now in SPEC §5.1 / §5.2 / §5.5.
+- Per-IP limiter moved from v1 to v0 (step 7.2, AC 16b), with forwarded headers off by default, `ForwardLimit` = 1 and an explicit `KnownNetworks` list (startup fails if enabled and empty). Production on Container Apps trusts `0.0.0.0/0` + `::/0` explicitly because only the ingress can reach the container; checked after the first deploy with spoofed `X-Forwarded-For` values (SPEC §9).
+- **Known gap until step 6:** an upstream response over `MaxResponseBodyBytes` is buffered inside `HttpClient.SendAsync`, so its status is lost and 4.3 answers it as `upstream_unavailable`. SPEC §5.1 now says an oversized **2xx** is `upstream_invalid_response` with no fallback (the provider billed). Step 6 must read headers first (`HttpCompletionOption.ResponseHeadersRead`) and cap the body read itself.
 
 ## Next step
-- Get the user's answers above, then step 4.4 (needs the user): real model ids and prices for Groq (primary) and Gemini (secondary), the `fast` / `writer` aliases in `appsettings.json`, provider keys in user-secrets (`Weir:Providers:primary:ApiKey`, `…:secondary:ApiKey`), then a manual smoke test against both providers.
-- Then step 5.1 (estimator).
+- Step 5.1 (estimator).
+- Step 4.4 in parallel: Claude researches current Groq/Gemini model ids and prices and proposes `fast` (cheap/fast on both providers) and `writer` (stronger model); after the user approves, they go into `appsettings.json` + `Pricing`. The user puts the provider keys into user-secrets (`Weir:Providers:primary:ApiKey`, `…:secondary:ApiKey`); then a manual smoke test against both providers.
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
 1. Scaffold — 1.1 repo plumbing + Gateway + Tests + `/health/live` (+ `UserSecretsId`) · 1.2 ServiceDefaults without the standard resilience handler · 1.3 CI workflow (AC 17)
@@ -74,13 +75,12 @@
 4. Endpoint — 4.1 options + validation + alias resolver + BaseUrl normalization · 4.2 request validation, body limit, 403/404 (AC 2, 3) · 4.3 named HttpClients, header allow-list, model rewrite, forwarding (AC 4) · 4.4 manual smoke test against Groq/Gemini, real model ids and prices
 5. Budget — 5.1 estimator · 5.2 BudgetStore SQL + ADR-0002 · 5.3 wiring, headers, rejection log rows (AC 5, 6, 7) · 5.4 missing usage, broken 2xx body, settle failure (AC 10) · 5.5 day rollover (AC 9) · 5.6 concurrency incl. first-row race (AC 8)
 6. Fallback — 6.1 decision table (pure) · 6.2 attempt loop (AC 11, 12, 14) · 6.3 timeouts, deadline, all-fail, client disconnect (AC 12, 15, 15b) · 6.4 per-provider breaker, all-open 503 (AC 13, 13b)
-7. Rate limiting — 7.1 per-tenant token bucket (AC 16)
+7. Rate limiting — 7.1 per-tenant token bucket (AC 16) · 7.2 per-IP limiter before authentication + forwarded headers (AC 16b)
 8. Observability — 8.1 `Weir` meter + MeterListener tests · 8.2 OTel wiring, GenAI semconv check, Aspire dashboard check
 9. MockProvider — 9.1 app + control endpoint · 9.2 AppHost wiring, k6 overhead measurement
 10. Delivery — 10.1 Dockerfile · 10.2 deploy workflow (OIDC), budget alert, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
-- **Pre-auth limiter (from the 3.1 security review, not in SPEC):** a flood of unique, well-formed random keys costs one DB query each (the negative cache only helps for repeated keys). Mitigated in 3.2 by `TenantCache:LookupTimeoutSeconds` (2 s, fails closed). Options: a per-IP limiter in front of authentication in step 7, or accept for v0 and list it in §12. Concurrent misses for the same hash are not coalesced (low value: keys are random).
 - **Step 5.6 (concurrency, AC 8): connection limits.** The test fires 10×N parallel requests. Test connections have pooling off (`PostgresFixture`) and PostgreSQL's default `max_connections` is 100. The test must fail because of budget logic, never because of the connection limit. Options: keep pooling on for the gateway's own connections in tests, or raise `max_connections` on the test container. Decide in step 5.
 - Inject a completion limit when the client sends none? v0: no (SPEC §13); revisit with `estimated_tokens` data.
-- **Step 10 (deploy), from the step 2.2 review:** (a) readiness runs Aspire's `CanConnect` check with Npgsql's default 15 s connect timeout — set probe timeout/threshold above it (or a startup probe) and consider `Timeout=` in the production connection string, so a cold serverless database can wake up (SPEC §9); (b) a permanently failing migration logs a full error every `MigrationRetryDelay` (5 s) forever — decide on backoff with a configurable cap or less frequent logging if it matters for log ingestion cost; (c) `HostOptions.ShutdownTimeout` ≥ 65 s is not set yet.
+- **Step 10 (deploy), from the step 2.2 review:** (a) readiness runs Aspire's `CanConnect` check with Npgsql's default 15 s connect timeout — set probe timeout/threshold above it (or a startup probe) and consider `Timeout=` in the production connection string, so a cold serverless database can wake up (SPEC §9); (b) a permanently failing migration logs a full error every `MigrationRetryDelay` (5 s) forever — decide on backoff with a configurable cap or less frequent logging if it matters for log ingestion cost; (c) `HostOptions.ShutdownTimeout` ≥ 65 s is not set yet; (d) the spoofed `X-Forwarded-For` check (SPEC §9).
