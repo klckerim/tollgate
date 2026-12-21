@@ -136,6 +136,51 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Request_that_finishes_after_midnight_settles_on_the_day_it_reserved()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 21, 23, 59, 59, 500, TimeSpan.Zero));
+        var primary = new FakeProvider().RespondWith(_ =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(1)); // the provider answers at 00:00:00.5 the next day
+            return FakeProvider.Json(HttpStatusCode.OK, CompletionBody);
+        });
+        await using var gateway = await StartAsync(primary, clock: clock);
+        await gateway.SeedUsageAsync(used: 10_000);
+        await gateway.SeedUsageAsync(used: 123, day: Today.AddDays(1));
+        using var settleFailures = new CounterRecorder(gateway.Services, WeirMetrics.MeterName, "weir.settle.failures");
+
+        using var response = await gateway.PostAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal((10_000 + 1_600, 0), await gateway.UsageAsync());
+        Assert.Equal((123, 0), await gateway.UsageAsync(Today.AddDays(1))); // the new day's row is untouched
+        // What is left of the day the request counted against, not of the new day.
+        Assert.Equal((Limit - 10_000 - 1_600).ToString(CultureInfo.InvariantCulture), Header(response, "x-weir-budget-remaining"));
+        Assert.Equal(200, Assert.Single(await gateway.LogRowsAsync()).StatusCode);
+        Assert.Equal(0, settleFailures.Total);
+    }
+
+    [Fact]
+    public async Task Request_that_fails_after_midnight_releases_on_the_day_it_reserved()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 21, 23, 59, 59, 500, TimeSpan.Zero));
+        var primary = new FakeProvider().RespondWith(_ =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            return FakeProvider.Json(HttpStatusCode.InternalServerError, """{"error":"boom"}""");
+        });
+        await using var gateway = await StartAsync(primary, clock: clock);
+        await gateway.SeedUsageAsync(used: 10_000);
+
+        using var response = await gateway.PostAsync();
+
+        await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadGateway, "api_error", "upstream_unavailable");
+        Assert.Equal((10_000, 0), await gateway.UsageAsync());
+        Assert.Null(await gateway.FindUsageAsync(Today.AddDays(1)));
+        Assert.Equal(502, Assert.Single(await gateway.LogRowsAsync()).StatusCode);
+    }
+
+    [Fact]
     public async Task Exhausted_budget_returns_429_budget_exceeded_without_calling_the_provider()
     {
         var primary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);
@@ -409,7 +454,8 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         FakeProvider primary,
         long dailyLimit = Limit,
         Dictionary<string, string?>? settings = null,
-        FakeProvider? secondary = null)
+        FakeProvider? secondary = null,
+        FakeTimeProvider? clock = null)
     {
         var connectionString = await postgres.CreateMigratedDatabaseAsync(CancellationToken);
         var key = await TestTenants.CreateAsync(
@@ -423,7 +469,7 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         var app = new WeirAppFactory(
             connectionString,
             settings ?? Settings(),
-            new FakeTimeProvider(Now),
+            clock ?? new FakeTimeProvider(Now),
             new Dictionary<string, FakeProvider> { ["primary"] = primary, ["secondary"] = secondary ?? new FakeProvider() });
         return new Gateway(app, AuthenticationTests.ClientWithKey(app, key), connectionString, tenantId);
     }
@@ -445,21 +491,22 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         public long Estimate(string body) =>
             app.Services.GetRequiredService<TokenEstimator>().Estimate(JsonNode.Parse(body)!.AsObject()).Total;
 
-        public async Task SeedUsageAsync(long used)
+        public async Task SeedUsageAsync(long used, DateOnly? day = null)
         {
             await using var db = PostgresFixture.CreateDbContext(connectionString);
-            db.DailyUsage.Add(new DailyUsage { TenantId = tenantId, Day = Today, UsedTokens = used, ReservedTokens = 0 });
+            db.DailyUsage.Add(new DailyUsage { TenantId = tenantId, Day = day ?? Today, UsedTokens = used, ReservedTokens = 0 });
             await db.SaveChangesAsync(CancellationToken);
         }
 
-        public async Task<(long Used, long Reserved)> UsageAsync() =>
-            await FindUsageAsync() ?? throw new InvalidOperationException("No usage row for today.");
+        public async Task<(long Used, long Reserved)> UsageAsync(DateOnly? day = null) =>
+            await FindUsageAsync(day) ?? throw new InvalidOperationException($"No usage row for {day ?? Today}.");
 
-        public async Task<(long Used, long Reserved)?> FindUsageAsync()
+        public async Task<(long Used, long Reserved)?> FindUsageAsync(DateOnly? day = null)
         {
+            var on = day ?? Today;
             await using var db = PostgresFixture.CreateDbContext(connectionString);
             var row = await db.DailyUsage.AsNoTracking()
-                .SingleOrDefaultAsync(u => u.TenantId == tenantId && u.Day == Today, CancellationToken);
+                .SingleOrDefaultAsync(u => u.TenantId == tenantId && u.Day == on, CancellationToken);
             return row is null ? null : (row.UsedTokens, row.ReservedTokens);
         }
 
