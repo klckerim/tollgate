@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.8 · Owner: Kerim · Last updated: 2026-12-22
+Status: Draft v0.9 · Owner: Kerim · Last updated: 2026-12-22
 
 ---
 
@@ -150,6 +150,7 @@ Middleware order on `/v1/*` (chat completions and models): forwarded headers →
 - When `true`, ASP.NET Core's forwarded-headers middleware runs first in the pipeline and processes only `X-Forwarded-For` and `X-Forwarded-Proto`, with these settings, all from configuration:
   - `ForwardLimit` = 1: only the rightmost `X-Forwarded-For` entry — the one the trusted proxy appended — is used. Entries a client put to the left of it are ignored, so a client can't choose its own partition.
   - `KnownNetworks`: CIDR ranges of trusted proxies. The headers are applied only when the immediate peer is inside one of them; otherwise they are ignored and the peer address is used. **Startup fails if `Enabled` is `true` and `KnownNetworks` is empty** — trusting a proxy must be written down, never implied by a default.
+  - **Startup fails if `KnownNetworks` contains a `/0` range (`0.0.0.0/0`, `::/0`) and `ForwardLimit` > 1.** The middleware walks `X-Forwarded-For` from the right and keeps going only while each hop is inside `KnownNetworks`; with a `/0` range every hop is "trusted", so a limit of 2 or more takes an entry the client wrote itself and the client picks its own partition. With a narrower range a larger limit stays safe (a client-written hop outside the range stops the walk), so it remains configurable there for multi-proxy setups.
 - Azure Container Apps (§9): the container is reachable only through the environment's ingress, and in a Consumption environment without a custom VNet the ingress's source range isn't a documented fixed range. Production therefore sets `KnownNetworks` to `["0.0.0.0/0", "::/0"]` explicitly: the trust boundary is the network path (only the ingress can reach the container), not the peer address. With a custom VNet, use the environment's infrastructure subnet instead. This is only safe while (a) the app has no other way in, (b) `ForwardLimit` stays 1, and (c) the ingress appends the real client address to `X-Forwarded-For` rather than passing a client's value through — checked at deploy (§9).
 - Never enable forwarded headers where clients can reach the app directly: any client could then pick its own IP and bypass the limit.
 
@@ -348,7 +349,7 @@ Integration tests: WebApplicationFactory + Testcontainers PostgreSQL + in-proces
 
 **Rate limiting**
 16. RPM exceeded → 429 `rate_limited` with `Retry-After` and the OpenAI error body; no `request_log` row.
-16b. **Per-IP limit:** requests from one client IP beyond `IpRateLimit.PermitsPerMinute` → 429 `rate_limited` with `Retry-After`, without a tenant lookup (an unknown key gets 429, not 401, and the database is not queried). With forwarded headers disabled, `X-Forwarded-For` is ignored. With them enabled and the peer in `KnownNetworks`, varying the client-supplied entries to the left of the proxy's `X-Forwarded-For` entry doesn't change the partition; with the peer outside `KnownNetworks`, the header is ignored. `Enabled = true` with empty `KnownNetworks` fails at startup.
+16b. **Per-IP limit:** requests from one client IP beyond `IpRateLimit.PermitsPerMinute` → 429 `rate_limited` with `Retry-After`, without a tenant lookup (an unknown key gets 429, not 401, and the database is not queried). With forwarded headers disabled, `X-Forwarded-For` is ignored. With them enabled and the peer in `KnownNetworks`, varying the client-supplied entries to the left of the proxy's `X-Forwarded-For` entry doesn't change the partition; with the peer outside `KnownNetworks`, the header is ignored. `Enabled = true` with empty `KnownNetworks` fails at startup, and so does a `/0` range in `KnownNetworks` with `ForwardLimit` > 1.
 
 **Delivery**
 17. CI (GitHub Actions) runs format check, build and all tests on every push and PR.

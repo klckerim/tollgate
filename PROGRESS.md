@@ -1,7 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-22 — Step 7 finished: 7.1 `90ec032` (per-tenant token bucket, AC 16), 7.2 `65aab15` (per-IP limiter before authentication + forwarded headers, AC 16b), review fixes `f168911`. 473/473 green (`scripts/verify.sh full`). SPEC v0.8. Branch `feat/v0`, pushed. Manual AppHost `curl` check of the 429 not done yet (covered by integration tests through the real pipeline).
+2026-12-22 — Step 7 finished: 7.1 `90ec032` (per-tenant token bucket, AC 16), 7.2 `65aab15` (per-IP limiter before authentication + forwarded headers, AC 16b), review fixes `f168911`. 473/473 green (`scripts/verify.sh full`). SPEC v0.9 (ForwardLimit rule added on the user's request). Branch `feat/v0`, pushed. Manual AppHost `curl` check of the 429 not done yet (covered by integration tests through the real pipeline).
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -74,6 +74,7 @@
   - 7.1 `90ec032` `RateLimiting/` feature folder; own middleware after authorization with a `PartitionedRateLimiter` per tenant id, sized from `rpm_limit`; 429 `rate_limited` + `Retry-After`, no log row. SPEC v0.8 (bucket shape; idle partitions are dropped). CLAUDE.md: BCL limiters are an exception to the TimeProvider rule.
   - 7.2 `65aab15` per-IP token bucket on `/v1/*` before authentication (IPv4 per address, mapped → IPv4, IPv6 per /64, no address → one partition); forwarded headers off by default, `KnownIPNetworks` only, loopback defaults cleared, startup fails on empty/invalid `KnownNetworks`. Tests set the peer through a test-only startup filter; the test factory raises `PermitsPerMinute` to 1,000,000 by default.
   - Review fixes `f168911`: keys are looked up only on `/v1/*` (security MEDIUM: a key on any other path cost an unlimited DB lookup); refill period kept ≥ 100 ms (a sub-ms timer period never refilled above 60,000/min); IPv6 + IPv4-mapped proxy tests; SPEC §9/§12 notes.
+  - User decision (2026-12-22, from the step 7 security review): startup fails when `KnownNetworks` contains a `/0` range and `ForwardLimit` > 1 (SPEC v0.9, §5.3, AC 16b).
 
 ## In progress
 - Nothing. Working tree clean.
@@ -118,7 +119,6 @@
 10. Delivery — 10.1 Dockerfile · 10.2 deploy workflow (OIDC), budget alert, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
-- (security, LOW, from the step 7 review — needs the user's decision, it adds a rule to SPEC) Fail startup when `ForwardLimit > 1` while `KnownNetworks` contains a `/0` range? With the production setting a limit above 1 lets clients pick their partition; today only SPEC's wording keeps it at 1.
 - (code review nit, step 7) A future anonymous `/v1` route would skip the tenant limiter silently (it needs an `AuthenticatedTenant`); today the fallback policy makes every route authenticated.
 - Step 10 (deploy), from step 7: forwarded-headers env vars must be indexed (`…KnownNetworks__0`); `ASPNETCORE_FORWARDEDHEADERS_ENABLED` must not be set (SPEC §9).
 - (security, LOW, from the step 6 review) Up to `MaxResponseBodyBytes` (16 MiB) ×2–3 transient memory per in-flight request and no cap on concurrent upstream calls until step 7; consider `MaxConnectionsPerServer` or a smaller default.

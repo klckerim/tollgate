@@ -138,6 +138,33 @@ public sealed class ClientIpRateLimitTests
         Assert.Contains("'10.0.0.0/33' is not a CIDR range", exception.ToString(), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("0.0.0.0/0")]
+    [InlineData("::/0")]
+    public void A_forward_limit_above_1_with_a_catch_all_known_network_fails_at_startup(string knownNetwork)
+    {
+        var settings = ForwardingSettings(knownNetwork);
+        settings["Weir:ForwardedHeaders:ForwardLimit"] = "2";
+        using var app = new WeirAppFactory(WeirAppFactory.UnreachableDatabase, settings);
+
+        var exception = Assert.ThrowsAny<Exception>(() => app.CreateClient());
+
+        Assert.Contains("ForwardLimit must be 1 when KnownNetworks contains a /0 range", exception.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_forward_limit_above_1_with_a_narrow_known_network_starts()
+    {
+        var settings = ForwardingSettings("10.0.0.0/8");
+        settings["Weir:ForwardedHeaders:ForwardLimit"] = "2";
+        await using var app = new WeirAppFactory(WeirAppFactory.UnreachableDatabase, settings);
+        using var client = app.CreateClient();
+
+        using var response = await SendAsync(client, "/health/live", Peer);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
     [Fact]
     public async Task Health_endpoints_are_not_ip_limited()
     {

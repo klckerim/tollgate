@@ -39,12 +39,26 @@ public sealed class ForwardedHeadersSettingsValidator : IValidateOptions<Forward
                 + "Weir__ForwardedHeaders__KnownNetworks__0=..., __1=....");
         }
 
+        var trustsEveryAddress = false;
         foreach (var network in options.KnownNetworks)
         {
-            if (!IPNetwork.TryParse(network, out _))
+            if (!IPNetwork.TryParse(network, out var parsed))
             {
                 failures.Add($"{ForwardedHeadersSettings.SectionName}:KnownNetworks: '{network}' is not a CIDR range.");
             }
+            else if (parsed.PrefixLength == 0)
+            {
+                trustsEveryAddress = true;
+            }
+        }
+
+        // With a /0 range every hop counts as trusted, so with ForwardLimit > 1 the entries a client wrote to the left
+        // of the proxy's would pick the partition (SPEC §5.3).
+        if (trustsEveryAddress && options.ForwardLimit > 1)
+        {
+            failures.Add(
+                $"{ForwardedHeadersSettings.SectionName}:ForwardLimit must be 1 when KnownNetworks contains a /0 range: "
+                + "otherwise clients choose their own X-Forwarded-For entry.");
         }
 
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
