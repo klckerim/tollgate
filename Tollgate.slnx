@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Tollgate.Gateway/Tollgate.Gateway.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Tollgate.Tests/Tollgate.Tests.csproj" />
+  </Folder>
+</Solution>
