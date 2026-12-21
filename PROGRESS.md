@@ -1,7 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-21/22 — CI for `c9c8689` confirmed green (run 50891124790, 323/323). Step 6 finished: 6.1 `53edb54`, harness refactor `c4ca559`, 6.2 `4c9390a`, 6.3 `25f2263`, 6.4 `4247932`, review fixes `dc8febe`, user's review decisions `59788b5` (SPEC v0.7). 441/441 green. **ADR-0003 is implemented and proven by tests; step 6 is closed.** Branch `feat/v0`, pushed. Stopped here on purpose: step 7 starts in a new session.
+2026-12-22 — Step 7 finished: 7.1 `90ec032` (per-tenant token bucket, AC 16), 7.2 `65aab15` (per-IP limiter before authentication + forwarded headers, AC 16b), review fixes `f168911`. 473/473 green (`scripts/verify.sh full`). SPEC v0.8. Branch `feat/v0`, pushed. Manual AppHost `curl` check of the 429 not done yet (covered by integration tests through the real pipeline).
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -70,6 +70,11 @@
 - Pass-through rule until step 6: 2xx and 4xx except 401/403/404/408/429 go to the client unchanged; everything else → 502 `upstream_unavailable`. Step 6 replaces this with the fallback decision table.
 - Tests: the validation tests also need fake providers once forwarding exists (otherwise a real DNS lookup to `primary.test`). Test provider URLs are `https://` because a provider with a key must use https.
 
+- Step 7 — rate limiting (AC 16, 16b):
+  - 7.1 `90ec032` `RateLimiting/` feature folder; own middleware after authorization with a `PartitionedRateLimiter` per tenant id, sized from `rpm_limit`; 429 `rate_limited` + `Retry-After`, no log row. SPEC v0.8 (bucket shape; idle partitions are dropped). CLAUDE.md: BCL limiters are an exception to the TimeProvider rule.
+  - 7.2 `65aab15` per-IP token bucket on `/v1/*` before authentication (IPv4 per address, mapped → IPv4, IPv6 per /64, no address → one partition); forwarded headers off by default, `KnownIPNetworks` only, loopback defaults cleared, startup fails on empty/invalid `KnownNetworks`. Tests set the peer through a test-only startup filter; the test factory raises `PermitsPerMinute` to 1,000,000 by default.
+  - Review fixes `f168911`: keys are looked up only on `/v1/*` (security MEDIUM: a key on any other path cost an unlimited DB lookup); refill period kept ≥ 100 ms (a sub-ms timer period never refilled above 60,000/min); IPv6 + IPv4-mapped proxy tests; SPEC §9/§12 notes.
+
 ## In progress
 - Nothing. Working tree clean.
 
@@ -77,7 +82,7 @@
 - **Merging to `main` is the user's decision only, at the end of step 9.** Keep working on `feat/v0`; don't open or merge PRs into `main` on your own. (PR #2 was merged by the user on 2026-12-21 at `53edb54`; `main` has step 6.1 at most.)
 
 ## Decided, not yet implemented
-- Process: after each step `scripts/verify.sh full` → commit → push; 3–5 bullets in `.notes/interview-notes.md` (gitignored, never committed). Notes are up to date through 6.4.
+- Process: after each step `scripts/verify.sh full` → commit → push; 3–5 bullets in `.notes/interview-notes.md` (gitignored, never committed). Notes are up to date through step 7.
 
 ## Decisions (ADRs)
 - [ADR-0001](docs/adr/0001-upstream-forwarding-with-httpclient.md) — upstream forwarding with named `HttpClient`s, not YARP (Accepted).
@@ -96,7 +101,8 @@
 - Closed in 6.2: headers are read first and the body read is capped by Weir, so an oversized 2xx is `upstream_invalid_response`.
 
 ## Next step
-- **Step 7.1 (not started):** per-tenant token bucket (AC 16), then 7.2 per-IP limiter before authentication + forwarded headers (AC 16b). Deploy (step 10) is now unblocked by step 6 but still comes after 7–9 per the build order.
+- **Step 8.1 (not started):** `Weir` meter + MeterListener tests. Must count rate-limit rejections with their own outcomes (tenant `rate_limited` and the per-IP one) and 401s, since none of them gets a `request_log` row (SPEC §5.3, §5.7). Then 8.2.
+- Optional before step 8: manual AppHost check (tenant with `--rpm 3`, 4 quick `curl`s to `/v1/models` → the 4th is 429 with `Retry-After`).
 - Before deploy, consider a manual smoke test of fallback against the real providers (flash-lite's flakiness is exactly the case step 6 handles).
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
@@ -112,6 +118,9 @@
 10. Delivery — 10.1 Dockerfile · 10.2 deploy workflow (OIDC), budget alert, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
+- (security, LOW, from the step 7 review — needs the user's decision, it adds a rule to SPEC) Fail startup when `ForwardLimit > 1` while `KnownNetworks` contains a `/0` range? With the production setting a limit above 1 lets clients pick their partition; today only SPEC's wording keeps it at 1.
+- (code review nit, step 7) A future anonymous `/v1` route would skip the tenant limiter silently (it needs an `AuthenticatedTenant`); today the fallback policy makes every route authenticated.
+- Step 10 (deploy), from step 7: forwarded-headers env vars must be indexed (`…KnownNetworks__0`); `ASPNETCORE_FORWARDEDHEADERS_ENABLED` must not be set (SPEC §9).
 - (security, LOW, from the step 6 review) Up to `MaxResponseBodyBytes` (16 MiB) ×2–3 transient memory per in-flight request and no cap on concurrent upstream calls until step 7; consider `MaxConnectionsPerServer` or a smaller default.
 - **From the 5.3 security review, still open:** (c) LOW: no per-tenant concurrency/RPM limit until step 7, and every rejection costs a JSON parse + a log insert. Also not counted by the estimator: legacy `functions` (only `tools`, `response_format` and non-text parts were decided). (a) and (b) were decided → ADR-0003 and the estimator rule.
 - **5.3 trade-off (from code review, kept):** when the DB is down, the 503 still tries its plain log insert, so it can take reserve timeout + log timeout (~10 s). SPEC §5.6 asks for the insert; revisit if it matters.
