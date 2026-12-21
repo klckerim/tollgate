@@ -1,4 +1,6 @@
 using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.ML.Tokenizers;
 
@@ -13,12 +15,15 @@ public readonly record struct TokenEstimate(long PromptTokens, long CompletionTo
 
 /// <summary>
 /// Estimates a chat completion's token use: prompt tokens counted locally with <c>o200k_base</c> over the text content
-/// of all messages (plus the names and arguments of earlier tool calls), plus the completion budget
+/// of all messages (plus the names and arguments of earlier tool calls), plus the UTF-8 byte length of the JSON of
+/// <c>tools</c>, <c>response_format</c> and every content part that isn't text, plus the completion budget
 /// (<c>max_completion_tokens</c> ?? <c>max_tokens</c> ?? <c>DefaultCompletionReserve</c>) × <c>n</c> (SPEC §5.1, §5.4).
 /// </summary>
 /// <remarks>
-/// An estimate, not a count: other providers' tokenizers differ, and image parts, tool definitions and per-message
-/// formatting tokens are not counted. Settlement with the provider's reported usage corrects the total.
+/// An estimate, not a count: other providers' tokenizers differ, and per-message formatting tokens are not counted.
+/// For JSON text the byte length is an upper bound on its tokens (see below); for an image it is no token count at all:
+/// a base64 data URI is over-estimated, an image given by URL under-estimated (SPEC §12). Settlement with the
+/// provider's reported usage corrects the total.
 /// <para>
 /// Tokenizing costs CPU in proportion to the text (about 0.25–0.4 µs per character for adversarial input). Only the
 /// first <c>maxExactChars</c> characters of a request are counted exactly; a text that doesn't fit in what is left of
@@ -30,6 +35,10 @@ public sealed class TokenEstimator
 {
     // Loading the vocabulary is expensive; one instance serves every estimator and request.
     private static readonly Lazy<Tokenizer> O200kBase = new(() => TiktokenTokenizer.CreateForEncoding("o200k_base"));
+
+    // Compact, and non-ASCII text as raw UTF-8 rather than \uXXXX escapes, so the length is close to what a client sends.
+    // Characters it still escapes (quotes, control characters, emoji) only make the bound looser.
+    private static readonly JsonWriterOptions CompactUnescaped = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     private readonly long _defaultCompletionReserve;
     private readonly int _maxExactChars;
@@ -60,7 +69,10 @@ public sealed class TokenEstimator
         }
 
         var completion = Saturating.Multiply(limits.MaxTokens ?? _defaultCompletionReserve, limits.Choices);
-        return new TokenEstimate(new PromptCounter(_maxExactChars).Count(body["messages"]), completion);
+        var prompt = new PromptCounter(_maxExactChars).Count(body["messages"])
+            + JsonByteCount(body["tools"])
+            + JsonByteCount(body["response_format"]);
+        return new TokenEstimate(prompt, completion);
     }
 
     /// <summary>Counts one request's prompt, spending the exact-count allowance as it goes.</summary>
@@ -93,10 +105,11 @@ public sealed class TokenEstimator
                     case JsonArray parts:
                         foreach (var part in parts)
                         {
-                            if (part is JsonObject textPart && StringOf(textPart["type"]) == "text")
-                            {
-                                tokens += Count(StringOf(textPart["text"]));
-                            }
+                            // Anything that isn't a text part (an image, audio, a file, or a malformed part) is counted
+                            // by its size: never zero for content a provider might bill.
+                            tokens += part is JsonObject textPart && StringOf(textPart["type"]) == "text"
+                                ? Count(StringOf(textPart["text"]))
+                                : JsonByteCount(part);
                         }
 
                         break;
@@ -133,6 +146,21 @@ public sealed class TokenEstimator
             _exactCharsLeft -= text.Length;
             return CountExactly(text);
         }
+    }
+
+    /// <summary>The UTF-8 byte length of a node's compact JSON; 0 for an absent or null node.</summary>
+    private static long JsonByteCount(JsonNode? node)
+    {
+        if (node is null)
+        {
+            return 0;
+        }
+
+        // Stream.Null: only the count is needed. The body is bounded by MaxRequestBodyBytes, and so is the buffer.
+        using var writer = new Utf8JsonWriter(Stream.Null, CompactUnescaped);
+        node.WriteTo(writer);
+        writer.Flush();
+        return writer.BytesCommitted;
     }
 
     private static string? StringOf(JsonNode? node) =>

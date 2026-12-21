@@ -34,7 +34,6 @@ public sealed class TokenEstimatorTests
               {"role":"system","content":"hello world"},
               {"role":"user","content":[
                 {"type":"text","text":"hello world"},
-                {"type":"image_url","image_url":{"url":"https://example.test/cat.png"}},
                 {"type":"text","text":"Hello, world!"}
               ]},
               {"role":"tool","tool_call_id":"1","content":"hello world"}
@@ -76,11 +75,95 @@ public sealed class TokenEstimatorTests
     [Theory]
     [InlineData("""{"messages":"not an array"}""")]
     [InlineData("""{"messages":[42, "text", ["nested"], null, {"role":"user"}, {"content":7}]}""")]
-    [InlineData("""{"messages":[{"content":[{"type":"text"}, {"type":"text","text":7}, {"text":"no type"}, "part", null]}]}""")]
+    [InlineData("""{"messages":[{"content":[{"type":"text"}, {"type":"text","text":7}, null]}]}""")]
+    [InlineData("""{"messages":[{"role":"user","content":"hello world"}],"tools":null,"response_format":null}""", 2)]
     [InlineData("""{}""")]
-    public void Malformed_messages_count_as_no_prompt_tokens_without_throwing(string json)
+    public void Malformed_messages_count_as_no_prompt_tokens_without_throwing(string json, long expected = 0)
     {
-        Assert.Equal(0, _estimator.Estimate(Body(json)).PromptTokens);
+        Assert.Equal(expected, _estimator.Estimate(Body(json)).PromptTokens);
+    }
+
+    [Fact]
+    public void Non_text_content_parts_add_the_utf8_byte_length_of_their_json()
+    {
+        string[] parts =
+        [
+            """{"type":"image_url","image_url":{"url":"https://example.test/cat.png","detail":"high"}}""",
+            """{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="}}""",
+            """{"type":"input_audio","input_audio":{"data":"UklGRiQAAABXQVZFZm10IBAAAAABAAEA","format":"wav"}}""",
+            // Malformed parts aren't free either: a provider that accepts them may bill them.
+            """{"text":"no type"}""",
+            "\"part\"",
+            "7",
+        ];
+        var body = Body($$"""
+            {"messages":[{"role":"user","content":[
+              {"type":"text","text":"hello world"},
+              {{string.Join(",\n  ", parts)}}
+            ]}]}
+            """);
+
+        var estimate = _estimator.Estimate(body);
+
+        Assert.Equal(2 + parts.Sum(part => (long)Encoding.UTF8.GetByteCount(part)), estimate.PromptTokens);
+    }
+
+    [Fact]
+    public void Tools_and_response_format_add_the_utf8_byte_length_of_their_compact_json()
+    {
+        // Non-ASCII text counts as its raw UTF-8 bytes, not as \uXXXX escapes; the whitespace a client sent doesn't count.
+        const string Tools = """[{"type":"function","function":{"name":"hava_durumu","description":"İstanbul'da bugün hava nasıl? 東京も","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]""";
+        const string ResponseFormat = """{"type":"json_schema","json_schema":{"name":"answer","schema":{"type":"object"},"strict":true}}""";
+        var body = Body($$"""
+            {
+              "messages": [{"role":"user","content":"hello world"}],
+              "tools": {{JsonNode.Parse(Tools)!.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true })}},
+              "response_format": {{JsonNode.Parse(ResponseFormat)!.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true })}}
+            }
+            """);
+
+        var estimate = _estimator.Estimate(body);
+
+        Assert.Equal(2 + Encoding.UTF8.GetByteCount(Tools) + Encoding.UTF8.GetByteCount(ResponseFormat), estimate.PromptTokens);
+    }
+
+    [Fact]
+    public void Tools_and_response_format_count_whatever_json_they_hold()
+    {
+        var estimate = _estimator.Estimate(Body("""{"messages":[],"tools":"weather","response_format":42}"""));
+
+        Assert.Equal("\"weather\"".Length + "42".Length, estimate.PromptTokens);
+    }
+
+    [Fact]
+    public void A_large_image_data_uri_is_counted_by_its_size_without_tokenizing_it()
+    {
+        var dataUri = "data:image/png;base64," + new string('A', 3 * 1024 * 1024);
+        var body = new JsonObject
+        {
+            ["messages"] = new JsonArray(new JsonObject
+            {
+                ["role"] = "user",
+                ["content"] = new JsonArray(new JsonObject
+                {
+                    ["type"] = "image_url",
+                    ["image_url"] = new JsonObject { ["url"] = dataUri },
+                }),
+            }),
+        };
+
+        var estimate = new TokenEstimator(DefaultReserve, maxExactChars: 262_144).Estimate(body);
+
+        Assert.Equal("""{"type":"image_url","image_url":{"url":""}}""".Length + dataUri.Length, estimate.PromptTokens);
+    }
+
+    [Fact]
+    public void Total_with_tools_saturates_instead_of_overflowing()
+    {
+        var estimate = _estimator.Estimate(Body($$"""{"messages":[],"tools":[{"type":"function"}],"max_tokens":{{long.MaxValue}}}"""));
+
+        Assert.Equal("""[{"type":"function"}]""".Length, estimate.PromptTokens);
+        Assert.Equal(long.MaxValue, estimate.Total);
     }
 
     [Theory]
