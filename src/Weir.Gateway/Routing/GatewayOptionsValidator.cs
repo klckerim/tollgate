@@ -61,6 +61,11 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
             errors.Add("Weir:DefaultCompletionReserve must be positive.");
         }
 
+        if (options.EstimatorExactCountMaxChars <= 0)
+        {
+            errors.Add("Weir:EstimatorExactCountMaxChars must be positive.");
+        }
+
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);
     }
 }

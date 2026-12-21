@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Weir.Gateway.Budget;
 
 namespace Weir.Gateway.Endpoints;
 
@@ -68,6 +69,12 @@ public sealed class ChatRequest
             error = OpenAiErrors.Result(
                 StatusCodes.Status400BadRequest, "invalid_request_error", "stream_not_supported",
                 "Streaming is not supported yet. Send the request with \"stream\": false.");
+            return false;
+        }
+
+        if (!CompletionLimits.TryRead(body, out _, out var limitError))
+        {
+            error = InvalidRequest(limitError!);
             return false;
         }
 

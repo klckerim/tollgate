@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.ML.Tokenizers;
 
@@ -7,18 +8,23 @@ namespace Weir.Gateway.Budget;
 public readonly record struct TokenEstimate(long PromptTokens, long CompletionTokens)
 {
     /// <summary>Prompt + completion, saturating at <see cref="long.MaxValue"/> instead of overflowing.</summary>
-    public long Total => CompletionTokens > long.MaxValue - PromptTokens ? long.MaxValue : PromptTokens + CompletionTokens;
+    public long Total => Saturating.Add(PromptTokens, CompletionTokens);
 }
 
 /// <summary>
 /// Estimates a chat completion's token use: prompt tokens counted locally with <c>o200k_base</c> over the text content
 /// of all messages (plus the names and arguments of earlier tool calls), plus the completion budget
-/// <c>max_completion_tokens</c> ?? <c>max_tokens</c> ?? <c>DefaultCompletionReserve</c> (SPEC §5.1, §5.4).
+/// (<c>max_completion_tokens</c> ?? <c>max_tokens</c> ?? <c>DefaultCompletionReserve</c>) × <c>n</c> (SPEC §5.1, §5.4).
 /// </summary>
 /// <remarks>
 /// An estimate, not a count: other providers' tokenizers differ, and image parts, tool definitions and per-message
-/// formatting tokens are not counted. Settlement with the provider's reported usage corrects the total. Limits that
-/// aren't a positive integer fall back to the next source.
+/// formatting tokens are not counted. Settlement with the provider's reported usage corrects the total.
+/// <para>
+/// Tokenizing costs CPU in proportion to the text (about 0.25–0.4 µs per character for adversarial input). Only the
+/// first <c>maxExactChars</c> characters of a request are counted exactly; a text that doesn't fit in what is left of
+/// that allowance is bounded by its UTF-8 byte count instead. That is an upper bound, because <c>o200k_base</c> is a
+/// byte-level BPE whose every token covers at least one byte, so only very large prompts are over-reserved.
+/// </para>
 /// </remarks>
 public sealed class TokenEstimator
 {
@@ -26,90 +32,109 @@ public sealed class TokenEstimator
     private static readonly Lazy<Tokenizer> O200kBase = new(() => TiktokenTokenizer.CreateForEncoding("o200k_base"));
 
     private readonly long _defaultCompletionReserve;
+    private readonly int _maxExactChars;
 
-    public TokenEstimator(long defaultCompletionReserve)
+    public TokenEstimator(long defaultCompletionReserve, int maxExactChars)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(defaultCompletionReserve);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxExactChars);
         _defaultCompletionReserve = defaultCompletionReserve;
+        _maxExactChars = maxExactChars;
     }
 
+    /// <exception cref="ArgumentException">
+    /// <c>max_completion_tokens</c>, <c>max_tokens</c> or <c>n</c> is invalid; validate with
+    /// <see cref="CompletionLimits.TryRead"/> first.
+    /// </exception>
     public TokenEstimate Estimate(JsonObject body)
     {
         ArgumentNullException.ThrowIfNull(body);
-        return new TokenEstimate(CountPromptTokens(body["messages"]), CompletionBudget(body));
-    }
-
-    private long CompletionBudget(JsonObject body) =>
-        TryGetPositiveInteger(body["max_completion_tokens"], out var completion) ? completion
-        : TryGetPositiveInteger(body["max_tokens"], out var legacy) ? legacy
-        : _defaultCompletionReserve;
-
-    private static bool TryGetPositiveInteger(JsonNode? node, out long value)
-    {
-        value = 0;
-        return node is JsonValue json && json.TryGetValue(out value) && value > 0;
-    }
-
-    private static long CountPromptTokens(JsonNode? messages)
-    {
-        if (messages is not JsonArray list)
+        if (!CompletionLimits.TryRead(body, out var limits, out var error))
         {
-            return 0;
+            throw new ArgumentException(error, nameof(body));
         }
 
-        long tokens = 0;
-        foreach (var node in list)
+        var completion = Saturating.Multiply(limits.MaxTokens ?? _defaultCompletionReserve, limits.Choices);
+        return new TokenEstimate(new PromptCounter(_maxExactChars).Count(body["messages"]), completion);
+    }
+
+    /// <summary>Counts one request's prompt, spending the exact-count allowance as it goes.</summary>
+    private struct PromptCounter(int maxExactChars)
+    {
+        private long _exactCharsLeft = maxExactChars;
+
+        public long Count(JsonNode? messages)
         {
-            // The indexer throws on anything but an object; a malformed message is the provider's to reject.
-            if (node is not JsonObject message)
+            if (messages is not JsonArray list)
             {
-                continue;
+                return 0;
             }
 
-            switch (message["content"])
+            long tokens = 0;
+            foreach (var node in list)
             {
-                case JsonValue content when content.TryGetValue(out string? text):
-                    tokens += Count(text);
-                    break;
-
-                case JsonArray parts:
-                    foreach (var part in parts)
-                    {
-                        if (part is JsonObject textPart && StringOf(textPart["type"]) == "text")
-                        {
-                            tokens += Count(StringOf(textPart["text"]));
-                        }
-                    }
-
-                    break;
-            }
-
-            // Earlier tool calls are sent back to the model as text; in agent loops they are often most of the history.
-            if (message["tool_calls"] is JsonArray toolCalls)
-            {
-                foreach (var call in toolCalls)
+                // The indexer throws on anything but an object; a malformed message is the provider's to reject.
+                if (node is not JsonObject message)
                 {
-                    if (call is JsonObject toolCall && toolCall["function"] is JsonObject function)
+                    continue;
+                }
+
+                switch (message["content"])
+                {
+                    case JsonValue content when content.TryGetValue(out string? text):
+                        tokens += Count(text);
+                        break;
+
+                    case JsonArray parts:
+                        foreach (var part in parts)
+                        {
+                            if (part is JsonObject textPart && StringOf(textPart["type"]) == "text")
+                            {
+                                tokens += Count(StringOf(textPart["text"]));
+                            }
+                        }
+
+                        break;
+                }
+
+                // Earlier tool calls are sent back to the model as text; in agent loops they are often most of the history.
+                if (message["tool_calls"] is JsonArray toolCalls)
+                {
+                    foreach (var call in toolCalls)
                     {
-                        tokens += Count(StringOf(function["name"])) + Count(StringOf(function["arguments"]));
+                        if (call is JsonObject toolCall && toolCall["function"] is JsonObject function)
+                        {
+                            tokens += Count(StringOf(function["name"])) + Count(StringOf(function["arguments"]));
+                        }
                     }
                 }
             }
+
+            return tokens;
         }
 
-        return tokens;
+        private long Count(string? text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return 0;
+            }
+
+            if (text.Length > _exactCharsLeft)
+            {
+                return Encoding.UTF8.GetByteCount(text);
+            }
+
+            _exactCharsLeft -= text.Length;
+            return CountExactly(text);
+        }
     }
 
     private static string? StringOf(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue(out string? text) ? text : null;
 
-    private static int Count(string? text)
+    private static int CountExactly(string text)
     {
-        if (string.IsNullOrEmpty(text))
-        {
-            return 0;
-        }
-
         // The tokenizer reads "<|endoftext|>" as one special token, but a provider bills text a client sends as text
         // (about 7 tokens). Breaking "<|" makes the tokenizer read it as text too, at worst one token more.
         if (text.Contains("<|", StringComparison.Ordinal))
@@ -119,4 +144,11 @@ public sealed class TokenEstimator
 
         return O200kBase.Value.CountTokens(text);
     }
+}
+
+internal static class Saturating
+{
+    public static long Add(long a, long b) => b > long.MaxValue - a ? long.MaxValue : a + b;
+
+    public static long Multiply(long a, long b) => a > long.MaxValue / b ? long.MaxValue : a * b;
 }

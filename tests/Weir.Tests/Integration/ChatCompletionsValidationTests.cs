@@ -59,6 +59,55 @@ public sealed class ChatCompletionsValidationTests(PostgresFixture postgres)
         gateway.AssertNoUpstreamCalls();
     }
 
+    [Theory]
+    [InlineData("max_tokens", "0")]
+    [InlineData("max_tokens", "-5")]
+    [InlineData("max_tokens", "100000.0")]
+    [InlineData("max_tokens", "1e5")]
+    [InlineData("max_tokens", "\"100000\"")]
+    [InlineData("max_tokens", "true")]
+    [InlineData("max_tokens", "9223372036854775808")]
+    [InlineData("max_completion_tokens", "100.5")]
+    [InlineData("max_completion_tokens", "0")]
+    [InlineData("n", "0")]
+    [InlineData("n", "-1")]
+    [InlineData("n", "2.5")]
+    [InlineData("n", "\"2\"")]
+    public async Task Invalid_completion_limit_or_n_returns_400_invalid_request(string field, string value)
+    {
+        await using var gateway = await StartAsync();
+
+        using var response = await gateway.PostAsync($$"""{"model":"fast","messages":{{ValidMessages}},"{{field}}":{{value}}}""");
+
+        await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadRequest, "invalid_request_error", "invalid_request");
+        gateway.AssertNoUpstreamCalls();
+    }
+
+    [Fact]
+    public async Task Invalid_max_tokens_is_rejected_even_when_max_completion_tokens_is_valid()
+    {
+        await using var gateway = await StartAsync();
+
+        // A provider that reads max_tokens would honour a limit nobody reserved for.
+        using var response = await gateway.PostAsync(
+            $$"""{"model":"fast","messages":{{ValidMessages}},"max_completion_tokens":100,"max_tokens":1e5}""");
+
+        await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadRequest, "invalid_request_error", "invalid_request");
+        gateway.AssertNoUpstreamCalls();
+    }
+
+    [Theory]
+    [InlineData(""","max_tokens":null,"max_completion_tokens":null,"n":null""")]
+    [InlineData(""","max_tokens":100,"max_completion_tokens":50,"n":3""")]
+    public async Task Null_or_positive_integer_limits_pass_validation(string limits)
+    {
+        await using var gateway = await StartAsync();
+
+        using var response = await gateway.PostAsync($$"""{"model":"fast","messages":{{ValidMessages}}{{limits}}}""");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
     [Fact]
     public async Task Streaming_request_returns_400_stream_not_supported()
     {

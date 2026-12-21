@@ -1,4 +1,6 @@
+using System.Text;
 using System.Text.Json.Nodes;
+using Microsoft.ML.Tokenizers;
 using Weir.Gateway.Budget;
 
 namespace Weir.Tests.Unit;
@@ -6,8 +8,9 @@ namespace Weir.Tests.Unit;
 public sealed class TokenEstimatorTests
 {
     private const long DefaultReserve = 512;
+    private const int Unlimited = int.MaxValue;
 
-    private readonly TokenEstimator _estimator = new(DefaultReserve);
+    private readonly TokenEstimator _estimator = new(DefaultReserve, Unlimited);
 
     [Theory]
     // Known answers for o200k_base. The last two differ under cl100k_base (14 and 4), so they pin the encoding.
@@ -90,18 +93,121 @@ public sealed class TokenEstimatorTests
     }
 
     [Theory]
-    [InlineData("0")]
-    [InlineData("-5")]
-    [InlineData("100.5")]
-    [InlineData("\"100\"")]
-    [InlineData("null")]
-    [InlineData("true")]
-    [InlineData("1e30")]
-    [InlineData("9223372036854775808")]
-    public void Invalid_limit_falls_back_to_the_next_source(string value)
+    [InlineData("max_completion_tokens", "0")]
+    [InlineData("max_completion_tokens", "100.5")]
+    [InlineData("max_tokens", "-5")]
+    [InlineData("max_tokens", "\"100\"")]
+    [InlineData("max_tokens", "1e30")]
+    [InlineData("max_tokens", "9223372036854775808")]
+    [InlineData("n", "0")]
+    [InlineData("n", "true")]
+    public void Invalid_limit_or_n_is_refused_instead_of_ignored(string field, string value)
     {
-        Assert.Equal(200, _estimator.Estimate(WithLimits($$"""{"max_completion_tokens":{{value}},"max_tokens":200}""")).CompletionTokens);
-        Assert.Equal(DefaultReserve, _estimator.Estimate(WithLimits($$"""{"max_tokens":{{value}}}""")).CompletionTokens);
+        // The body goes upstream unchanged; ignoring a value a lenient provider honours would under-reserve.
+        Assert.Throws<ArgumentException>(() => _estimator.Estimate(WithLimits($$"""{"{{field}}":{{value}}}""")));
+    }
+
+    [Theory]
+    [InlineData("""{"max_completion_tokens":100,"n":3}""", 300)]
+    [InlineData("""{"max_tokens":200,"n":2}""", 400)]
+    [InlineData("""{"n":4}""", 4 * DefaultReserve)]
+    [InlineData("""{"n":1}""", DefaultReserve)]
+    [InlineData("""{"n":null}""", DefaultReserve)]
+    public void Completion_budget_is_multiplied_by_n(string limits, long expected)
+    {
+        Assert.Equal(expected, _estimator.Estimate(WithLimits(limits)).CompletionTokens);
+    }
+
+    [Fact]
+    public void Prompt_tokens_are_not_multiplied_by_n()
+    {
+        var estimate = _estimator.Estimate(Body("""{"messages":[{"role":"user","content":"Hello, world!"}],"n":5}"""));
+
+        Assert.Equal(4, estimate.PromptTokens);
+    }
+
+    [Fact]
+    public void Completion_budget_times_n_saturates_instead_of_overflowing()
+    {
+        var estimate = _estimator.Estimate(WithLimits($$"""{"max_tokens":{{long.MaxValue / 2 + 1}},"n":2}"""));
+
+        Assert.Equal(long.MaxValue, estimate.CompletionTokens);
+    }
+
+    [Fact]
+    public void Text_beyond_the_exact_count_limit_is_bounded_by_its_utf8_byte_count()
+    {
+        var estimator = new TokenEstimator(DefaultReserve, maxExactChars: 11);
+
+        // "hello world" (11 chars, 2 tokens) uses up the allowance; the same text again costs its 11 bytes.
+        Assert.Equal(2 + 11, estimator.Estimate(Messages("hello world", "hello world")).PromptTokens);
+        // A text longer than what is left is bounded as a whole: 7 chars × 3 bytes.
+        Assert.Equal(21, new TokenEstimator(DefaultReserve, maxExactChars: 3).Estimate(Messages("こんにちは世界")).PromptTokens);
+        // The allowance is per request, not per estimator.
+        Assert.Equal(2, estimator.Estimate(Messages("hello world")).PromptTokens);
+    }
+
+    [Fact]
+    public void A_huge_prompt_beyond_the_limit_is_bounded_without_tokenizing_it()
+    {
+        var text = new string('a', 4 * 1024 * 1024);
+
+        var estimate = new TokenEstimator(DefaultReserve, maxExactChars: 262_144).Estimate(Messages(text));
+
+        Assert.Equal(text.Length, estimate.PromptTokens);
+    }
+
+    [Fact]
+    public void Every_o200k_base_token_covers_at_least_one_byte()
+    {
+        // Byte-level BPE splits the UTF-8 bytes of the input into tokens. If no token is empty, a text of B bytes
+        // can't become more than B tokens, so the byte count is an upper bound for the token count.
+        // An empty token would decode to an empty string. Ids 0–199,997 are o200k_base's ordinary tokens.
+        var tokenizer = TiktokenTokenizer.CreateForEncoding("o200k_base");
+
+        for (var id = 0; id <= 199_997; id++)
+        {
+            Assert.False(string.IsNullOrEmpty(tokenizer.Decode([id])), $"token {id} is empty");
+        }
+
+        Assert.All(tokenizer.SpecialTokens!.Keys, special => Assert.NotEmpty(special));
+    }
+
+    [Fact]
+    public void Utf8_byte_count_is_an_upper_bound_for_the_token_count()
+    {
+        var tokenizer = TiktokenTokenizer.CreateForEncoding("o200k_base");
+        var random = new Random(20261221);
+        string[] alphabet =
+        [
+            "a", "Z", "7", " ", "  ", "\n", "\t", ".", ",", "!", "{", "\"", "'", "<|", "|>", "<|endoftext|>",
+            "ş", "ğ", "ı", "İ", "ü", "é", "ß", "ж", "Ω", "ع", "א", "क", "日", "本", "語", "こ", "ん", "한",
+            "\u0301", "\u200d", "😀", "👩‍💻", "🇹🇷", "\uffff", "\U0001F9EC",
+        ];
+
+        for (var i = 0; i < 2_000; i++)
+        {
+            var text = new StringBuilder();
+            for (var length = random.Next(1, 300); length > 0; length--)
+            {
+                text.Append(alphabet[random.Next(alphabet.Length)]);
+            }
+
+            AssertBounded(tokenizer, text.ToString());
+        }
+
+        // Inputs that produce the most tokens per byte: runs of one character, digits, whitespace, symbols, emoji.
+        foreach (var run in new[] { "a", "1", " ", "\n", "!", "<|", "😀", "日", "\u0301" })
+        {
+            AssertBounded(tokenizer, string.Concat(Enumerable.Repeat(run, 20_000)));
+        }
+    }
+
+    private static void AssertBounded(Tokenizer tokenizer, string text)
+    {
+        var tokens = tokenizer.CountTokens(text);
+        var bytes = Encoding.UTF8.GetByteCount(text);
+        Assert.True(tokens <= bytes, $"{tokens} tokens > {bytes} bytes for \"{text[..Math.Min(text.Length, 40)]}\"");
     }
 
     [Fact]
@@ -125,10 +231,10 @@ public sealed class TokenEstimatorTests
     public void Concurrent_estimates_agree_with_a_sequential_one()
     {
         var body = Body($$"""{"messages":[{"role":"user","content":{{Json(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 200)))}}}]}""");
-        var expected = new TokenEstimator(DefaultReserve).Estimate(body);
+        var expected = new TokenEstimator(DefaultReserve, Unlimited).Estimate(body);
 
         var results = new TokenEstimate[64];
-        Parallel.For(0, results.Length, i => results[i] = new TokenEstimator(DefaultReserve).Estimate(body));
+        Parallel.For(0, results.Length, i => results[i] = new TokenEstimator(DefaultReserve, Unlimited).Estimate(body));
 
         Assert.All(results, result => Assert.Equal(expected, result));
     }
@@ -138,10 +244,23 @@ public sealed class TokenEstimatorTests
     [InlineData(-1)]
     public void Default_reserve_must_be_positive(long reserve)
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => new TokenEstimator(reserve));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TokenEstimator(reserve, Unlimited));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Exact_count_limit_must_be_positive(int chars)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TokenEstimator(DefaultReserve, chars));
     }
 
     private static JsonObject Body(string json) => JsonNode.Parse(json)!.AsObject();
+
+    private static JsonObject Messages(params string[] texts) => new()
+    {
+        ["messages"] = new JsonArray([.. texts.Select(text => new JsonObject { ["role"] = "user", ["content"] = text })]),
+    };
 
     private static JsonObject WithLimits(string limits)
     {

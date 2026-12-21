@@ -113,6 +113,17 @@ public sealed class GatewayOptionsTests
         AssertFails(options, "DefaultCompletionReserve");
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Estimator_exact_count_limit_must_be_positive(int chars)
+    {
+        var options = ValidOptions();
+        options.EstimatorExactCountMaxChars = chars;
+
+        AssertFails(options, "EstimatorExactCountMaxChars");
+    }
+
     [Fact]
     public void Alias_catalog_keeps_targets_in_fallback_order_and_is_case_sensitive()
     {

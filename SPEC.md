@@ -89,7 +89,8 @@ Request handling:
 - A body larger than `MaxRequestBodyBytes` (config, default 4 MiB) → 413.
 - Parse the body with `System.Text.Json` (`JsonNode`) and keep unknown fields untouched.
 - Per attempt, replace `model` (the alias) with the target's real model id.
-- Completion budget for the estimate = `max_completion_tokens` ?? `max_tokens` ?? `DefaultCompletionReserve` (config, default 512). v0 does **not** inject a limit into the upstream request (see §13).
+- Completion budget for the estimate = (`max_completion_tokens` ?? `max_tokens` ?? `DefaultCompletionReserve` (config, default 512)) × `n` (default 1), saturating instead of overflowing. v0 does **not** inject a limit into the upstream request (see §13).
+- `max_completion_tokens`, `max_tokens` and `n` must each be absent, `null` or a positive integer (a JSON number without fraction or exponent that fits 64 bits); anything else → 400. Both limits are checked even when one wins: the body goes upstream unchanged, and a value Weir ignored could still be honoured by a lenient provider.
 - `stream: true` → 400.
 
 Response:
@@ -102,7 +103,7 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 
 | Status | `type` | `code` | When |
 |---|---|---|---|
-| 400 | `invalid_request_error` | `invalid_request` | Malformed JSON, missing `model` or `messages`, or a single request whose estimate exceeds the tenant's whole daily limit |
+| 400 | `invalid_request_error` | `invalid_request` | Malformed JSON, missing `model` or `messages`, an invalid `max_completion_tokens` / `max_tokens` / `n` (§5.1), or a single request whose estimate exceeds the tenant's whole daily limit |
 | 400 | `invalid_request_error` | `stream_not_supported` | `stream: true` (v0) |
 | 401 | `authentication_error` | `invalid_api_key` | Missing, unknown or inactive key |
 | 403 | `permission_error` | `model_not_allowed` | Alias exists but is not allowed for this tenant |
@@ -159,6 +160,7 @@ Middleware order on `/v1/*` (chat completions and models): forwarded headers →
 Day = UTC calendar day. Table: `daily_usage(tenant_id, day, used_tokens, reserved_tokens)`, primary key `(tenant_id, day)`.
 
 1. **Estimate** = prompt tokens (local tokenizer, `o200k_base`, text content of all messages, including the names and arguments of earlier tool calls; special-token text such as `<|endoftext|>` counts as ordinary text, because that is how a provider bills it) + completion budget (§5.1). Non-text parts (images) and tool definitions are not estimated in v0; settlement corrects the total.
+   Tokenizing costs CPU in proportion to the text, so only the first `EstimatorExactCountMaxChars` characters of a request (config, default 262,144; ~60–90 ms for adversarial input) are counted exactly. A text that doesn't fit in what is left of that allowance counts as its UTF-8 byte count — an upper bound, because `o200k_base` is a byte-level BPE whose every token covers at least one byte (proven by a test over the whole vocabulary). Only very large prompts are over-reserved, roughly 4× for English.
    If the estimate alone exceeds `daily_token_limit` → `400 invalid_request` (the request can never fit; a 429 with `Retry-After` would be misleading). This pre-check uses the cached tenant; the reserve statement checks the limit again and doesn't rely on it.
 2. **Reserve** — a single statement that creates today's row if needed and reserves in the same step. Each path does its own limit check: the `INSERT` path through `SELECT … WHERE`, the conflict path through `DO UPDATE … WHERE`.
    ```sql
@@ -206,6 +208,7 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
       { "Provider": "primary", "Model": "<model-id>", "InputPer1M": 0.00, "OutputPer1M": 0.00 }
     ],
     "DefaultCompletionReserve": 512,
+    "EstimatorExactCountMaxChars": 262144,
     "MaxRequestBodyBytes": 4194304,
     "MaxResponseBodyBytes": 16777216,
     "TenantCache": { "TtlSeconds": 60, "NegativeTtlSeconds": 10, "NegativeSizeLimit": 10000, "LookupTimeoutSeconds": 2 },

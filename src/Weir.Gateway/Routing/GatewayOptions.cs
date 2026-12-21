@@ -25,6 +25,12 @@ public sealed class GatewayOptions
     /// (SPEC §5.1).
     /// </summary>
     public long DefaultCompletionReserve { get; set; } = 512;
+
+    /// <summary>
+    /// Characters per request the estimator tokenizes exactly; text beyond them is bounded by its UTF-8 byte count, so
+    /// a huge prompt can't cost seconds of CPU (SPEC §5.4).
+    /// </summary>
+    public int EstimatorExactCountMaxChars { get; set; } = 262_144;
 }
 
 public sealed class AliasTarget
