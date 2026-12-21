@@ -94,6 +94,23 @@ public sealed class BudgetStore(WeirDbContext db, TimeProvider timeProvider, IOp
     }
 
     /// <summary>
+    /// Call right after <see cref="TryReserveAsync"/> succeeds: if the client is already gone
+    /// (<paramref name="requestAborted"/> fired while the reserve ran), releases the reservation with
+    /// <paramref name="log"/> and returns <see langword="true"/>; the request must then not go upstream (ADR-0002).
+    /// Otherwise changes nothing and returns <see langword="false"/>.
+    /// </summary>
+    public async Task<bool> ReleaseIfAbortedAsync(Reservation reservation, RequestLog log, CancellationToken requestAborted)
+    {
+        if (!requestAborted.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        await ReleaseAsync(reservation, log);
+        return true;
+    }
+
+    /// <summary>
     /// Moves the reservation to <paramref name="actualTokens"/> used and writes <paramref name="log"/>, atomically.
     /// Returns the tokens left for the reservation's day, max(0, limit − used − reserved).
     /// </summary>

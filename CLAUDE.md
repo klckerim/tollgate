@@ -51,7 +51,7 @@ Read these before working:
 - Nullable enabled, `TreatWarningsAsErrors`, file-scoped namespaces, records for DTOs.
 - EF Core for schema, migrations and simple queries. Budget reserve / settle / release are explicit SQL (SPEC §5.4).
 - Pass `CancellationToken` through every async call; respect `HttpContext.RequestAborted`.
-  - Exception: settle, release and the usage-log write use `CancellationToken.None` with their own short timeout — they must complete even if the client disconnects (SPEC §5.4).
+  - Exception: settle, release and the usage-log write use `CancellationToken.None` with their own short timeout — they must complete even if the client disconnects (SPEC §5.4). The reserve statement too, once sent: the request token only covers getting a connection, because a cancellation after the commit would leak the reservation. If `RequestAborted` has fired by the time the reserve returns, release at once and don't go upstream (ADR-0002).
 - Use `TimeProvider` for all time, so day boundaries are testable.
 - All timeouts and circuit-breaker settings come from configuration (SPEC §5.5).
 - Errors returned to clients use the OpenAI error shape (SPEC §5.1).

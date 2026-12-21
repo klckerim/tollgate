@@ -1,6 +1,6 @@
 # ADR-0002: Daily token budget enforced in PostgreSQL with one conditional upsert
 
-Status: Proposed · Date: 2026-12-21
+Status: Accepted · Date: 2026-12-21
 
 ## Context
 
@@ -32,7 +32,8 @@ Details that are part of the decision:
 - `TryReserveAsync` computes the UTC day from `TimeProvider` and returns it in the `Reservation`. Settle and release take the `Reservation`, so "settle against today" cannot be written by mistake.
 - The limit comparison is computed as `numeric` (`used::numeric + reserved + estimate <= limit`). The limit and an estimate can each be near the bigint maximum. `used_tokens` saturates on settle (`LEAST(actual, max − used)`), because a provider can report any usage.
 - Settle and release run with `CancellationToken.None` and `Weir:Budget:TimeoutSeconds` (5 s, 1–60).
-- **Reserve, too, ignores the request's cancellation once the statement is sent** (the token only covers opening the connection). A cancellation after PostgreSQL committed would otherwise throw away the only handle to the reservation, leaking it until midnight, and a client could trigger that on purpose. This extends CLAUDE.md's `CancellationToken.None` exception (settle/release/log) to the reserve statement.
+- **Reserve, too, ignores the request's cancellation once the statement is sent** (the token only covers opening the connection). A cancellation after PostgreSQL committed would otherwise throw away the only handle to the reservation, leaking it until midnight, and a client could trigger that on purpose. CLAUDE.md's `CancellationToken.None` exception covers the reserve statement too.
+- **A client that left during the reserve gets no upstream call.** Right after a successful reserve, `ReleaseIfAbortedAsync` checks `RequestAborted`. If it has already fired, the reservation is released at once (with its log row) and the request goes no further.
 - A release that would drive `reserved_tokens` negative violates the check constraint and rolls back the whole statement (log row included), instead of being clamped.
 
 ## Consequences

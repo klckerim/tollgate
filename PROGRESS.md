@@ -1,7 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-21 (evening) — step 5.1b (estimator decisions) `13a82ee`, step 4.4 (real models, prices, usage rule, SPEC v0.5) `c1f0017`, step 5.2 (BudgetStore + ADR-0002). Branch `feat/v0`, pushed after each step. verify full green at every commit (236/236 at 5.2).
+2026-12-21 (evening, wrap-up) — step 5.1b `13a82ee`, step 4.4 (real models, prices, usage rule, SPEC v0.5) `c1f0017`, step 5.2 (BudgetStore + ADR-0002) `a272866`, then ADR-0002 accepted with the "client left during reserve → release, no upstream" rule. Branch `feat/v0`, pushed. CI green on `13a82ee`, `c1f0017`, `a272866` (run 50877189020). Stopped on purpose before 5.3 (user's request).
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -24,7 +24,8 @@
 - Step 5.1 — `Budget/TokenEstimator` (`o200k_base`, Microsoft.ML.Tokenizers 3.0.0, MIT): text content and text parts of all messages plus earlier tool-call names/arguments; completion budget `max_completion_tokens` ?? `max_tokens` ?? `DefaultCompletionReserve` (512, validated > 0); special-token text (`<|endoftext|>`) counted as text (mutation-checked); total saturates. Known-answer tests pin the encoding (Turkish/Japanese counts differ under cl100k). Not wired yet (5.3). 166/166 tests green.
 - Step 5.1b `13a82ee` — `max_tokens` / `max_completion_tokens` / `n` validated in `ChatRequest` (absent, null or positive integer, else 400; both limits checked); completion budget × `n` (saturating); `EstimatorExactCountMaxChars` (262,144, ~60–90 ms worst case, measured linear) — beyond it UTF-8 bytes as the upper bound, proven by decoding all 199,998 o200k ids (none empty) + a seeded property test. 197/197.
 - Step 4.4 `c1f0017` — aliases `fast` (Groq `openai/gpt-oss-20b` → Gemini `gemini-3.1-flash-lite`) and `writer` (`openai/gpt-oss-120b` → `gemini-helium`); `Weir:Pricing` bound + validated; prices verified by Claude from official pages (`docs/pricing-sources.md`). Smoke test of all four models through the gateway: Groq counts thinking in `completion_tokens`, Gemini only in `total_tokens` → SPEC v0.5 settles max(total, prompt + completion), output = actual − prompt. Integration tests no longer load the shipped appsettings.json (array merge by index); `ShippedConfigurationTests` validates it. 207/207.
-- Step 5.2 — `Budget/BudgetStore`: reserve (SPEC upsert, numeric comparison), settle/release + `request_log` insert as one statement each (data-modifying CTEs; the log row only exists if the budget row was updated — mutation-checked), `Reservation` carries its UTC day, `Weir:Budget:TimeoutSeconds` (5, 1–60) for settle/release and for the reserve statement once sent (request token only while connecting — awaiting approval, extends CLAUDE.md's exception). Code + security review applied. `request_log` token columns → bigint (migration). `AddBudget()` registered; not wired into the endpoint yet. ADR-0002 (Proposed). 236/236.
+- Step 5.2 — `Budget/BudgetStore`: reserve (SPEC upsert, numeric comparison), settle/release + `request_log` insert as one statement each (data-modifying CTEs; the log row only exists if the budget row was updated — mutation-checked), `Reservation` carries its UTC day, `Weir:Budget:TimeoutSeconds` (5, 1–60) for settle/release and for the reserve statement once sent (request token only while connecting — awaiting approval, extends CLAUDE.md's exception). Code + security review applied. `request_log` token columns → bigint (migration). `AddBudget()` registered; not wired into the endpoint yet. ADR-0002. 236/236.
+- ADR-0002 accepted (wrap-up commit): `BudgetStore.ReleaseIfAbortedAsync` — called right after a successful reserve; if `RequestAborted` already fired, release at once with the log row and don't go upstream. Store-level tests; CLAUDE.md's `CancellationToken.None` exception now covers the reserve statement. 238/238.
 - Step 1 verification: `scripts/verify.sh full` → format clean, build 0 warnings, 2/2 tests green — locally and in CI (run 50706728500 on `265157e`, success). AC 17 met for pushes; the PR trigger is exercised once a PR is opened.
 
 ## Decisions and gotchas from step 1
@@ -64,10 +65,13 @@
 
 ## Decisions (ADRs)
 - [ADR-0001](docs/adr/0001-upstream-forwarding-with-httpclient.md) — upstream forwarding with named `HttpClient`s, not YARP (Accepted).
-- [ADR-0002](docs/adr/0002-budget-enforcement-in-postgresql.md) — daily budget as one conditional upsert; settle/release + log in one statement; reserve not cancellable once sent (Proposed, awaiting approval).
+- [ADR-0002](docs/adr/0002-budget-enforcement-in-postgresql.md) — daily budget as one conditional upsert; settle/release + log in one statement; reserve not cancellable once sent; client gone after reserve → release, no upstream (Accepted).
 
-## Findings for step 6 (from the 4.4 smoke test)
-- `gemini-3.1-flash-lite` intermittently answered 503 or sent no response headers for 60–300 s. Today there is no attempt timeout at all, so the request hangs; step 6's per-attempt timeout (30 s) and overall deadline (60 s) are needed before any deploy. Also check in 6.3 that a client disconnect really cancels the upstream call (no log line showed it).
+## Findings for step 6 (from the 4.4 smoke test) — must land before any deploy
+- **`gemini-3.1-flash-lite` is unstable:** of 11 smoke-test calls (2026-12-21, 21:45–21:55 +03), 5 answered 200, 3 answered 503 (one after 32 s), 3 sent no response headers for 60–300 s. `gemini-helium` and both Groq models answered every call.
+- **Today there is no upstream timeout at all** (4.3 forwards with `HttpClient.Timeout` disabled and no pipeline yet), so such a call hangs the client request. Step 6's per-attempt timeout (30 s), overall deadline (60 s) and breaker must come **before step 10 (deploy)** — the build order already does this; don't reorder deploy ahead of it.
+- Check in 6.3 that a client disconnect really cancels the upstream call (no log line showed it during the smoke test).
+- If flash-lite stays flaky after step 6, consider `gemini-3.5-flash-lite` (Stable, $0.30 / $2.50, not smoke-tested yet) as `fast`'s secondary.
 
 ## SPEC v0.4 (approved by the user, 2026-12-21)
 - `TenantCache:LookupTimeoutSeconds` (2 s), `MaxResponseBodyBytes` (16 MiB), https for providers with a key (loopback excepted) and the Development-only `mock` alias are now in SPEC §5.1 / §5.2 / §5.5.
@@ -75,7 +79,7 @@
 - **Known gap until step 6:** an upstream response over `MaxResponseBodyBytes` is buffered inside `HttpClient.SendAsync`, so its status is lost and 4.3 answers it as `upstream_unavailable`. SPEC §5.1 now says an oversized **2xx** is `upstream_invalid_response` with no fallback (the provider billed). Step 6 must read headers first (`HttpCompletionOption.ResponseHeadersRead`) and cap the body read itself.
 
 ## Next step
-- **Step 5.3:** wire estimator + BudgetStore into `/v1/chat/completions`: estimate → 400 if > tenant limit (before the SQL) → reserve (DB failure → 503) → forward → settle with SPEC v0.5 usage rule / release → `x-weir-budget-remaining`; plain log insert for rejections before a reservation; warm the tokenizer in `AddBudget()`. Pricing lookup for `cost_usd`. From the 5.2 security review: log only the configured alias, provider name, model id from config and fixed error-code constants — never client strings or upstream error text (`request_log` text columns are unbounded).
+- **Step 5.3 (not started):** wire estimator + BudgetStore into `/v1/chat/completions`: estimate → 400 if > tenant limit (before the SQL) → reserve (DB failure → 503) → `ReleaseIfAbortedAsync` (client gone → release, no upstream; integration test: fake provider receives no call) → forward → settle with SPEC v0.5 usage rule / release → `x-weir-budget-remaining`; plain log insert for rejections before a reservation; warm the tokenizer in `AddBudget()`. Pricing lookup for `cost_usd`. From the 5.2 security review: log only the configured alias, provider name, model id from config and fixed error-code constants — never client strings or upstream error text (`request_log` text columns are unbounded).
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
 1. Scaffold — 1.1 repo plumbing + Gateway + Tests + `/health/live` (+ `UserSecretsId`) · 1.2 ServiceDefaults without the standard resilience handler · 1.3 CI workflow (AC 17)
@@ -91,5 +95,7 @@
 
 ## Open questions
 - **Step 5.6 (concurrency, AC 8): connection limits.** The test fires 10×N parallel requests. Test connections have pooling off (`PostgresFixture`) and PostgreSQL's default `max_connections` is 100. The test must fail because of budget logic, never because of the connection limit. Options: keep pooling on for the gateway's own connections in tests, or raise `max_connections` on the test container. Decide in step 5.
+- **Step 5.3 / 6.3: status code and `error_code` of the log row when the client disconnected.** SPEC doesn't define them; the store test uses 499 / `client_disconnected` (nginx convention) as a placeholder. Decide and write into SPEC §5.6 before 5.3 logs it.
+- **Step 5.3: settle/release failures.** SPEC §5.4 says the client still gets the provider's response and the error is logged + counted; `weir.settle.failures` comes in step 8 — in 5.3 log only, or add the counter early?
 - Inject a completion limit when the client sends none? v0: no (SPEC §13); revisit with `estimated_tokens` data.
 - **Step 10 (deploy), from the step 2.2 review:** (a) readiness runs Aspire's `CanConnect` check with Npgsql's default 15 s connect timeout — set probe timeout/threshold above it (or a startup probe) and consider `Timeout=` in the production connection string, so a cold serverless database can wake up (SPEC §9); (b) a permanently failing migration logs a full error every `MigrationRetryDelay` (5 s) forever — decide on backoff with a configurable cap or less frequent logging if it matters for log ingestion cost; (c) `HostOptions.ShutdownTimeout` ≥ 65 s is not set yet; (d) the spoofed `X-Forwarded-For` check (SPEC §9).

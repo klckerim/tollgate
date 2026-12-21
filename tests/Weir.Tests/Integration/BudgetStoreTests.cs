@@ -317,6 +317,36 @@ public sealed class BudgetStoreTests(PostgresFixture postgres)
         Assert.Equal((250, 0), await UsageAsync(db, tenant, Today));
     }
 
+    [Fact]
+    public async Task Reservation_whose_client_left_during_the_reserve_is_released_at_once()
+    {
+        var (store, tenant, db) = await SetUpAsync();
+        using var request = new CancellationTokenSource();
+        var reservation = await store.TryReserveAsync(tenant, 300, request.Token);
+        await request.CancelAsync(); // the client disconnected while the reserve statement ran
+
+        var aborted = await store.ReleaseIfAbortedAsync(
+            reservation!, Log(tenant, statusCode: 499, errorCode: "client_disconnected", provider: null), request.Token);
+
+        Assert.True(aborted);
+        Assert.Equal((0, 0), await UsageAsync(db, tenant, Today));
+        var row = Assert.Single(await db.RequestLog.AsNoTracking().ToListAsync(CancellationToken));
+        Assert.Equal("client_disconnected", row.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Reservation_of_a_connected_client_is_kept()
+    {
+        var (store, tenant, db) = await SetUpAsync();
+        var reservation = await store.TryReserveAsync(tenant, 300, CancellationToken);
+
+        var aborted = await store.ReleaseIfAbortedAsync(reservation!, Log(tenant), CancellationToken);
+
+        Assert.False(aborted);
+        Assert.Equal((0, 300), await UsageAsync(db, tenant, Today));
+        Assert.Empty(await db.RequestLog.AsNoTracking().ToListAsync(CancellationToken));
+    }
+
     private async Task<(BudgetStore Store, Guid Tenant, WeirDbContext Db)> SetUpAsync(
         long dailyLimit = Limit, int timeoutSeconds = 5)
     {
