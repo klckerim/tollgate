@@ -35,7 +35,8 @@ public sealed class ForwardedHeadersSettingsValidator : IValidateOptions<Forward
         {
             failures.Add(
                 $"{ForwardedHeadersSettings.SectionName}:KnownNetworks must list the trusted proxies' networks when "
-                + "Enabled is true.");
+                + "Enabled is true. In environment variables a list is indexed: "
+                + "Weir__ForwardedHeaders__KnownNetworks__0=..., __1=....");
         }
 
         foreach (var network in options.KnownNetworks)

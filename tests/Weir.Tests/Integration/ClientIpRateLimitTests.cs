@@ -34,6 +34,25 @@ public sealed class ClientIpRateLimitTests
         Assert.InRange(retryAfter.Value, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(60));
     }
 
+    [Theory]
+    [InlineData("/nope")]
+    [InlineData("/health/live")]
+    [InlineData("//v1/models")]
+    public async Task Keys_outside_v1_are_never_looked_up(string path)
+    {
+        // Outside /v1 the per-IP limiter doesn't run, so a key there must not reach the tenant cache or the database
+        // (security review of step 7). The database is down: a lookup would answer 503 or log a failure.
+        await using var app = new WeirAppFactory(WeirAppFactory.UnreachableDatabase, Settings(permits: 1));
+        using var client = app.CreateClient();
+
+        for (var i = 0; i < 3; i++)
+        {
+            using var response = await SendAsync(client, path, Peer, key: ApiKeys.Generate().Key);
+            Assert.NotEqual(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            Assert.NotEqual(HttpStatusCode.TooManyRequests, response.StatusCode);
+        }
+    }
+
     [Fact]
     public async Task Different_client_ips_have_separate_buckets()
     {
@@ -63,18 +82,21 @@ public sealed class ClientIpRateLimitTests
     }
 
     [Theory]
-    [InlineData("10.0.0.0/8")]
+    [InlineData("10.0.0.0/8", ProxyPeer)]
+    // Kestrel on a dual-stack socket reports IPv4 peers as IPv4-mapped IPv6.
+    [InlineData("10.0.0.0/8", "::ffff:10.0.0.1")]
     // Production on Container Apps trusts every address (SPEC §5.3): only ForwardLimit = 1 stops a spoofed entry.
-    [InlineData("0.0.0.0/0")]
-    public async Task Client_entries_left_of_the_proxy_entry_do_not_change_the_partition(string knownNetwork)
+    [InlineData("0.0.0.0/0", ProxyPeer)]
+    [InlineData("::/0", "2001:db8::1")]
+    public async Task Client_entries_left_of_the_proxy_entry_do_not_change_the_partition(string knownNetwork, string proxyPeer)
     {
         await using var app = new WeirAppFactory(WeirAppFactory.UnreachableDatabase, ForwardingSettings(knownNetwork));
         using var client = app.CreateClient();
 
-        using var first = await SendAsync(client, "/v1/models", ProxyPeer, forwardedFor: "1.1.1.1, 203.0.113.1");
-        using var spoofed = await SendAsync(client, "/v1/models", ProxyPeer, forwardedFor: "2.2.2.2, 203.0.113.1");
+        using var first = await SendAsync(client, "/v1/models", proxyPeer, forwardedFor: "1.1.1.1, 203.0.113.1");
+        using var spoofed = await SendAsync(client, "/v1/models", proxyPeer, forwardedFor: "2.2.2.2, 203.0.113.1");
         // The proxy's own entry is applied: another real client gets its own bucket.
-        using var otherClient = await SendAsync(client, "/v1/models", ProxyPeer, forwardedFor: "1.1.1.1, 203.0.113.2");
+        using var otherClient = await SendAsync(client, "/v1/models", proxyPeer, forwardedFor: "1.1.1.1, 203.0.113.2");
 
         Assert.Equal(HttpStatusCode.Unauthorized, first.StatusCode);
         Assert.Equal(HttpStatusCode.TooManyRequests, spoofed.StatusCode);

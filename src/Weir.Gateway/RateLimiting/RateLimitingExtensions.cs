@@ -1,13 +1,12 @@
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Options;
 using Weir.Gateway.Auth;
+using Weir.Gateway.Endpoints;
 
 namespace Weir.Gateway.RateLimiting;
 
 public static class RateLimitingExtensions
 {
-    private static readonly PathString V1 = new("/v1");
-
     public static TBuilder AddRateLimiting<TBuilder>(this TBuilder builder)
         where TBuilder : IHostApplicationBuilder
     {
@@ -59,7 +58,7 @@ public static class RateLimitingExtensions
         var limiter = app.ApplicationServices.GetRequiredService<ClientIpRateLimiter>();
         return app.Use(async (context, next) =>
         {
-            if (context.Request.Path.StartsWithSegments(V1))
+            if (V1Endpoints.IsV1Path(context.Request.Path))
             {
                 using var lease = limiter.Acquire(context);
                 if (!lease.IsAcquired)
@@ -74,15 +73,15 @@ public static class RateLimitingExtensions
     }
 
     /// <summary>
-    /// The per-tenant limiter; place it after authorization. Only <c>/v1/*</c> is limited: a health probe that
-    /// happens to carry a key still authenticates, but must never be throttled.
+    /// The per-tenant limiter; place it after authorization. Only <c>/v1/*</c> is limited (only there is a tenant
+    /// authenticated); health probes are never throttled.
     /// </summary>
     public static IApplicationBuilder UseTenantRateLimit(this IApplicationBuilder app)
     {
         var limiter = app.ApplicationServices.GetRequiredService<TenantRateLimiter>();
         return app.Use(async (context, next) =>
         {
-            if (context.Request.Path.StartsWithSegments(V1) && context.Features.Get<AuthenticatedTenant>() is { } tenant)
+            if (V1Endpoints.IsV1Path(context.Request.Path) && context.Features.Get<AuthenticatedTenant>() is { } tenant)
             {
                 using var lease = limiter.Acquire(tenant);
                 if (!lease.IsAcquired)
