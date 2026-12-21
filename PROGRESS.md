@@ -1,7 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-22 — Step 7 finished: 7.1 `90ec032` (per-tenant token bucket, AC 16), 7.2 `65aab15` (per-IP limiter before authentication + forwarded headers, AC 16b), review fixes `f168911`. 473/473 green (`scripts/verify.sh full`). SPEC v0.9 (ForwardLimit rule added on the user's request). Branch `feat/v0`, pushed. Manual AppHost `curl` check of the 429 not done yet (covered by integration tests through the real pipeline).
+2026-12-22 — Step 8 finished: 8.1a `7d11f51` (`weir.requests`), 8.1b `c354b0c` (tokens, cost, fallbacks, upstream duration, pricing.missing), 8.2 `6e5cbcb` (OTel export of the `Weir` meter, ADR-0004, SPEC v0.10), review fixes `9142200`. 509/509 green. Manual AppHost check: `/v1/models` 200, 200, then 429 with `Retry-After: 30` (rpm 2), 401 without a key; the Aspire dashboard's visual check is left to the user. Branch `feat/v0`, pushed.
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -76,6 +76,11 @@
   - Review fixes `f168911`: keys are looked up only on `/v1/*` (security MEDIUM: a key on any other path cost an unlimited DB lookup); refill period kept ≥ 100 ms (a sub-ms timer period never refilled above 60,000/min); IPv6 + IPv4-mapped proxy tests; SPEC §9/§12 notes.
   - User decision (2026-12-22, from the step 7 security review): startup fails when `KnownNetworks` contains a `/0` range and `ForwardLimit` > 1 (SPEC v0.9, §5.3, AC 16b).
 
+- Step 8 — observability (SPEC §5.7):
+  - 8.1a `7d11f51` one middleware counts every `/v1/*` request once in `weir.requests` (tenant name, alias, outcome); the outcome is the OpenAI error code Weir wrote or the chat completion's log `error_code`; the per-IP limiter counts as `ip_rate_limited`. Tests: `CounterRecorder` → `MetricRecorder` (keeps tags).
+  - 8.1b `c354b0c` `weir.tokens` / `weir.cost.usd` per billed attempt under the provider that billed it, `weir.fallbacks` with a fixed reason set, `weir.upstream.duration` with `error.type` and semconv buckets, `weir.pricing.missing`.
+  - 8.2 `6e5cbcb` the gateway adds its meter to OpenTelemetry (it was never exported, `weir.settle.failures` included); in-memory exporter test (new test package `OpenTelemetry.Exporter.InMemory`). ADR-0004: `weir.*` names, GenAI semconv is Development (v0.1.0 renamed its metrics). SPEC v0.10.
+  - Review fixes `9142200`: fallbacks counted only when the next target is tried; `client_disconnected` when the client leaves before any outcome; `error.type` limited to 100–599; spans checked for keys/hashes/bearer headers.
 ## In progress
 - Nothing. Working tree clean.
 
@@ -83,11 +88,12 @@
 - **Merging to `main` is the user's decision only, at the end of step 9.** Keep working on `feat/v0`; don't open or merge PRs into `main` on your own. (PR #2 was merged by the user on 2026-12-21 at `53edb54`; `main` has step 6.1 at most.)
 
 ## Decided, not yet implemented
-- Process: after each step `scripts/verify.sh full` → commit → push; 3–5 bullets in `.notes/interview-notes.md` (gitignored, never committed). Notes are up to date through step 7.
+- Process: after each step `scripts/verify.sh full` → commit → push; 3–5 bullets in `.notes/interview-notes.md` (gitignored, never committed). Notes are up to date through step 8.
 
 ## Decisions (ADRs)
 - [ADR-0001](docs/adr/0001-upstream-forwarding-with-httpclient.md) — upstream forwarding with named `HttpClient`s, not YARP (Accepted).
 - [ADR-0002](docs/adr/0002-budget-enforcement-in-postgresql.md) — daily budget as one conditional upsert; settle/release + log in one statement; reserve not cancellable once sent; client gone after reserve → release, no upstream (Accepted).
+- [ADR-0004](docs/adr/0004-metric-names-and-genai-conventions.md) — `weir.*` metric names; GenAI semconv only for the stable `error.type` and duration buckets, with a mapping table (Accepted).
 - [ADR-0003](docs/adr/0003-settle-when-the-provider-may-have-billed.md) — settle at the estimate whenever the provider may have billed; release only when billing is impossible; re-reserve before a fallback (Accepted). Implemented in step 6.
 
 ## Findings for step 6 (from the 4.4 smoke test) — addressed in step 6
@@ -102,8 +108,7 @@
 - Closed in 6.2: headers are read first and the body read is capped by Weir, so an oversized 2xx is `upstream_invalid_response`.
 
 ## Next step
-- **Step 8.1 (not started):** `Weir` meter + MeterListener tests. Must count rate-limit rejections with their own outcomes (tenant `rate_limited` and the per-IP one) and 401s, since none of them gets a `request_log` row (SPEC §5.3, §5.7). Then 8.2.
-- Optional before step 8: manual AppHost check (tenant with `--rpm 3`, 4 quick `curl`s to `/v1/models` → the 4th is 429 with `Retry-After`).
+- **Step 9.1 (not started):** MockProvider app + control endpoint (SPEC §5.8), then 9.2 AppHost wiring and the k6 overhead measurement. With MockProvider in the AppHost, re-check fallback metrics (`weir.fallbacks`, `weir.upstream.duration`) in the Aspire dashboard against real traffic.
 - Before deploy, consider a manual smoke test of fallback against the real providers (flash-lite's flakiness is exactly the case step 6 handles).
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
@@ -119,6 +124,9 @@
 10. Delivery — 10.1 Dockerfile · 10.2 deploy workflow (OIDC), budget alert, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
+- (step 8 code review, accepted) An exception thrown inside `ProviderForwarder.SendAsync` (a Weir bug; it catches transport errors itself) records no `weir.upstream.duration` for that attempt.
+- (step 8 security review, LOW) Log export: `IncludeScopes`/`IncludeFormattedMessage` are on and the error handler logs exception objects; an Npgsql/EF exception message could reach OTLP logs. Audit before step 10 (Application Insights ingestion).
+- (step 8) `weir.tenant` is the tenant's name; revisit if tenants become many (cardinality / ingestion cost).
 - (code review nit, step 7) A future anonymous `/v1` route would skip the tenant limiter silently (it needs an `AuthenticatedTenant`); today the fallback policy makes every route authenticated.
 - Step 10 (deploy), from step 7: forwarded-headers env vars must be indexed (`…KnownNetworks__0`); `ASPNETCORE_FORWARDEDHEADERS_ENABLED` must not be set (SPEC §9).
 - (security, LOW, from the step 6 review) Up to `MaxResponseBodyBytes` (16 MiB) ×2–3 transient memory per in-flight request and no cap on concurrent upstream calls until step 7; consider `MaxConnectionsPerServer` or a smaller default.
