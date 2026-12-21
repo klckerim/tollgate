@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.7 · Owner: Kerim · Last updated: 2026-12-22
+Status: Draft v0.8 · Owner: Kerim · Last updated: 2026-12-22
 
 ---
 
@@ -136,7 +136,8 @@ Middleware order on `/v1/*` (chat completions and models): forwarded headers →
 
 **Per tenant**
 - ASP.NET Core rate limiter: token bucket partitioned by tenant id, sized from `rpm_limit`.
-- A limiter partition keeps the `rpm_limit` it was created with; a changed limit applies after a restart.
+- A limiter partition keeps the `rpm_limit` it was created with; a changed limit applies after a restart, or once the tenant has been idle long enough for its partition to be dropped.
+- Bucket shape (both limiters): capacity = the per-minute limit, one token back every `60 s / limit`. The average is exactly the limit per minute, a burst up to the limit is allowed, and `Retry-After` is the time until the next token (at least 1 s).
 
 **Per IP, before authentication**
 - Why: without it, a flood of distinct, well-formed random keys costs one database lookup each (the negative cache only helps for repeated keys, §5.2).
@@ -440,7 +441,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 - **A re-reservation can answer 429 for a target that is skipped anyway.** After an attempt was billed at the estimate, Weir reserves again before it learns that the next target's circuit is open. With a tight budget the request ends with `429 budget_exceeded` instead of `502 upstream_unavailable` / `503 upstream_circuit_open`, and the reservation costs a database round trip for a call that never happens.
 - **Misleading `Retry-After` near the limit.** `budget_exceeded` points to the next UTC midnight even when only in-flight reservations block the request and would free up sooner.
 - **Revocation delay.** A deactivated key works for up to 60 s (tenant cache).
-- **Rate-limit changes need a restart.** A limiter partition keeps the `rpm_limit` it was created with.
+- **Rate-limit changes need a restart.** A limiter partition keeps the `rpm_limit` it was created with, until a restart or until the tenant has been idle long enough for the partition to be dropped.
 - **Unauthenticated traffic.** A per-IP limit runs before authentication (§5.3), so one client can cost at most `IpRateLimit.PermitsPerMinute` key lookups a minute. A flood spread across many IPs (a botnet) still costs one database lookup per distinct key beyond the negative cache, which is size-limited on purpose (an unbounded negative cache is a memory DoS vector); the tenant lookup timeout (§5.2) bounds how long each one waits.
 - **Shared IPs share a bucket.** Clients behind one NAT or egress IP share the per-IP limit, and IPv6 clients are grouped per `/64`. The default is set well above a single tenant's RPM for that reason.
 - **Client IP depends on the ingress.** In production the client IP comes from `X-Forwarded-For` behind a proxy trusted by configuration (§5.3). If the app ever becomes reachable other than through that proxy, or the proxy stops appending the client address, clients can spoof their IP and bypass the per-IP limit.

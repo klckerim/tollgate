@@ -46,13 +46,14 @@ Read these before working:
 - Ask before adding anything else. In particular: no FluentAssertions (commercial license since v8; use xUnit `Assert`), no mocking library (fakes are hand-written), no MediatR, no Newtonsoft.Json.
 
 ## Code rules
-- Feature folders: `Auth/`, `Budget/`, `Routing/`, `Providers/`, `Usage/`, `Endpoints/`, `Data/`, `Cli/`. No repository layer over EF Core, no Clean Architecture project split.
+- Feature folders: `Auth/`, `Budget/`, `Routing/`, `Providers/`, `Usage/`, `Endpoints/`, `Data/`, `Cli/`, `RateLimiting/`. No repository layer over EF Core, no Clean Architecture project split.
 - Keep `Program.cs` short: each feature registers itself through an extension method (`builder.AddBudget()`, `app.MapChatCompletions()`).
 - Nullable enabled, `TreatWarningsAsErrors`, file-scoped namespaces, records for DTOs.
 - EF Core for schema, migrations and simple queries. Budget reserve / settle / release are explicit SQL (SPEC §5.4).
 - Pass `CancellationToken` through every async call; respect `HttpContext.RequestAborted`.
   - Exception: settle, release and the usage-log write use `CancellationToken.None` with their own short timeout — they must complete even if the client disconnects (SPEC §5.4). The reserve statement too, once sent: the request token only covers getting a connection, because a cancellation after the commit would leak the reservation. If `RequestAborted` has fired by the time the reserve returns, release at once and don't go upstream (ADR-0002).
 - Use `TimeProvider` for all time, so day boundaries are testable.
+  - Exception: the BCL rate limiters (`System.Threading.RateLimiting`) keep their own clock and take no `TimeProvider`. Rate-limit tests exhaust a small bucket instead of moving time.
 - All timeouts and circuit-breaker settings come from configuration (SPEC §5.5).
 - Errors returned to clients use the OpenAI error shape (SPEC §5.1).
 
