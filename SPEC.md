@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.5 · Owner: Kerim · Last updated: 2026-12-21
+Status: Draft v0.6 · Owner: Kerim · Last updated: 2026-12-21
 
 ---
 
@@ -26,7 +26,7 @@ For each request, in this order:
 3. **Validate** the request and **resolve** the model alias to an ordered list of provider targets. Invalid requests are rejected here, before any tokens are reserved.
 4. **Reserve** an estimated number of tokens against the tenant's daily budget; refuse if that would exceed it.
 5. **Attempt** the targets in order; on 429 / 5xx / timeout (full rules in §5.5), fall back to the next one.
-6. **Settle** the budget with the actual usage reported by the provider (or **release** the reservation if nothing was billed), and write the usage log — in one transaction.
+6. **Settle** the budget with the actual usage reported by the provider (at the estimate when the provider may have billed without a usable answer; **release** the reservation only when nothing can have been billed, ADR-0003), and write the usage log — in one transaction.
 7. **Respond** with the provider's body plus `x-weir-*` headers.
 
 Weir never stores or logs prompt or completion content.
@@ -111,7 +111,7 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 | 413 | `invalid_request_error` | `payload_too_large` | Body larger than `MaxRequestBodyBytes`. Only for the body size; an estimate over the daily limit stays 400. |
 | 429 | `rate_limit_error` | `rate_limited` | Tenant RPM exceeded, or the client IP's limit exceeded before authentication (§5.3) (with `Retry-After`) |
 | 429 | `rate_limit_error` | `budget_exceeded` | Daily token budget would be exceeded (with `Retry-After` until next UTC midnight) |
-| 500 | `api_error` | `internal_error` | Unhandled error inside Weir; any reservation is released |
+| 500 | `api_error` | `internal_error` | Unhandled error inside Weir; any reservation is released, or settled at the estimate if a request body was already sent upstream (§5.4, ADR-0003) |
 | 502 | `api_error` | `upstream_unavailable` | All attempted targets failed (including a mix of failed and circuit-skipped targets), or the overall deadline expired |
 | 502 | `api_error` | `upstream_invalid_response` | A provider returned 2xx with a body that isn't a JSON object. No fallback; the estimate is settled (§5.4) |
 | 503 | `api_error` | `upstream_circuit_open` | Every target was skipped because its circuit is open; no upstream call was made (with `Retry-After` = `CircuitBreaker.BreakSeconds`, an upper bound) |
@@ -159,7 +159,7 @@ Middleware order on `/v1/*` (chat completions and models): forwarded headers →
 
 Day = UTC calendar day. Table: `daily_usage(tenant_id, day, used_tokens, reserved_tokens)`, primary key `(tenant_id, day)`.
 
-1. **Estimate** = prompt tokens (local tokenizer, `o200k_base`, text content of all messages, including the names and arguments of earlier tool calls; special-token text such as `<|endoftext|>` counts as ordinary text, because that is how a provider bills it) + completion budget (§5.1). Non-text parts (images) and tool definitions are not estimated in v0; settlement corrects the total.
+1. **Estimate** = prompt tokens (local tokenizer, `o200k_base`, text content of all messages, including the names and arguments of earlier tool calls; special-token text such as `<|endoftext|>` counts as ordinary text, because that is how a provider bills it) + completion budget (§5.1). `tools`, `response_format` and every content part that isn't text (images) add the UTF-8 byte length of their JSON. For JSON text that is an upper bound on its tokens, for the same reason as below. For an image it isn't a token count at all: a base64 data URI is over-estimated, an image given by URL under-estimated (§12). Settlement corrects the total either way.
    Tokenizing costs CPU in proportion to the text, so only the first `EstimatorExactCountMaxChars` characters of a request (config, default 262,144; ~60–90 ms for adversarial input) are counted exactly. A text that doesn't fit in what is left of that allowance counts as its UTF-8 byte count — an upper bound, because `o200k_base` is a byte-level BPE whose every token covers at least one byte (proven by a test over the whole vocabulary). Only very large prompts are over-reserved, roughly 4× for English.
    If the estimate alone exceeds `daily_token_limit` → `400 invalid_request` (the request can never fit; a 429 with `Retry-After` would be misleading). This pre-check uses the cached tenant; the reserve statement checks the limit again and doesn't rely on it.
 2. **Reserve** — a single statement that creates today's row if needed and reserves in the same step. Each path does its own limit check: the `INSERT` path through `SELECT … WHERE`, the conflict path through `DO UPDATE … WHERE`.
@@ -176,13 +176,17 @@ Day = UTC calendar day. Table: `daily_usage(tenant_id, day, used_tokens, reserve
    ```
    The sum is compared as `numeric` so it can't overflow `bigint` (a limit and an estimate can each be near its maximum). Settle saturates `used_tokens` the same way. Rationale and rejected alternatives: ADR-0002.
    1 row affected (inserted or updated) → continue. 0 rows → `429 budget_exceeded`; no upstream call is made.
+   After an attempt settled at the estimate (step 4), a fallback reserves the estimate again for the next target with the same statement. 0 rows there → `429 budget_exceeded` too, and the attempts already billed stay counted (ADR-0003).
    **The reservation remembers its `day`.** Settle and release always use that day, never "today" — a request reserved at 23:59:59 and finished at 00:00:01 must settle on the day it reserved.
 3. **Settle** on success: `reserved -= estimate`, `used += actual`, where, from the provider's `usage`:
    - actual = max(`total_tokens`, `prompt_tokens` + `completion_tokens`) when `total_tokens` is present, otherwise `prompt_tokens` + `completion_tokens`. Providers disagree on where thinking tokens go: Groq counts them in `completion_tokens` (and in `completion_tokens_details.reasoning_tokens`), Gemini's OpenAI-compatible endpoint only in `total_tokens` (smoke test 2026-12-21, `docs/pricing-sources.md`). Both bill them as output. The rule errs toward over-counting rather than under-counting.
    - Output tokens (logged as `completion_tokens`, priced at `OutputPer1M`) = actual − `prompt_tokens`, so thinking tokens are counted and priced as output; input tokens = `prompt_tokens`.
    - A field that is missing, not a non-negative integer, or a `usage` that isn't an object counts as missing `usage`: use the estimate and log `usage_estimated = true`.
    A 2xx whose body isn't a JSON object is settled the same way (estimate, `usage_estimated = true`) and answered with `502 upstream_invalid_response`. The provider did the work and most likely billed it, so this errs toward over-counting, and there is no fallback (it could bill twice, §5.5).
-4. **Release** when nothing was billed (all targets failed or were skipped, the deadline expired, the provider rejected the request with a client error, the client disconnected, or Weir itself failed): `reserved -= estimate`.
+4. **Settle at the estimate or release** when no usable 2xx came back. **Principle: never under-count a call the provider may have billed** (ADR-0003). An attempt is *sent* once its request body has been handed to the transport in full.
+   - **Release** (`reserved -= estimate`) only where billing is impossible: no upstream call was made (circuit open, client gone before the call, a rejection before it); the connection wasn't established or the body wasn't sent in full; or the provider answered with a 4xx (including 401, 403, 404, 408, 429), a 3xx or a 5xx — it said it didn't do the work.
+   - **Settle at the estimate** (`reserved -= estimate`, `used += estimate`, `usage_estimated = true`) when an attempt was sent and then got no usable answer: attempt timeout, overall deadline, connection reset, unreadable response, client disconnect, or a bug in Weir.
+   - With fallback (§5.5), each attempt settled at the estimate is settled without a log row of its own. The request's one log row is written by the final settle, release or rejection and covers the whole request: tokens and cost include the attempts billed at the estimate, and `attempts` counts every upstream call.
 
 Settle/release and the usage-log insert run in **one statement** (data-modifying CTEs: the log row is inserted from the `UPDATE`'s `RETURNING`, so it exists only if the budget row was updated), so the budget and the log can't disagree and it costs one round trip. The settle's `RETURNING` yields `x-weir-budget-remaining` without another query.
 Settle, release and the usage-log write use `CancellationToken.None` with their own short timeout (`Budget.TimeoutSeconds`, default 5 s, at most 60): they must complete even if the client has disconnected. The reserve statement also runs under that timeout once sent; the request's cancellation only covers getting a connection, because a cancellation that arrives after PostgreSQL committed would leak a reservation nobody can release (ADR-0002). If `RequestAborted` has fired by the time the reserve returns, the request makes no upstream call: the reservation is released at once, with its log row. A release or settle that would drive `reserved_tokens` below zero violates its check constraint and rolls back with its log row; it is never clamped.
@@ -247,17 +251,18 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
 
 Decision per attempt:
 
-| Upstream outcome | Action | Breaker failure? |
-|---|---|---|
-| 2xx, body is a JSON object | Return to client, settle | no |
-| 2xx, body isn't a JSON object or exceeds `MaxResponseBodyBytes` | `502 upstream_invalid_response`, **no fallback**, settle with the estimate (§5.4). The provider most likely billed; another attempt could bill twice. | no |
-| 429, 408, 5xx | Next target | yes |
-| Timeout / connection error | Next target. Risk: the provider may still bill the timed-out call. Accepted, documented. | yes |
-| 401, 403 | Next target, log `provider_config_error`. The client sent an alias, so a wrong key is our configuration's fault, not the client's. | yes |
-| 404 | Next target, log `provider_config_error` (most likely a wrong model id in our configuration). | no |
-| 3xx | Redirects are not followed. Next target, log `provider_config_error` (most likely a wrong `BaseUrl`). | no |
-| Circuit open | Skip the target without calling it. If every target is skipped → `503 upstream_circuit_open`, release. | — |
-| Any other 4xx (400, 413, 422, …) | Return to client, **no fallback**, release. | no |
+| Upstream outcome | Action | Budget (§5.4, ADR-0003) | Breaker failure? |
+|---|---|---|---|
+| 2xx, body is a JSON object | Return to client | Settle actual usage | no |
+| 2xx, body isn't a JSON object or exceeds `MaxResponseBodyBytes` | `502 upstream_invalid_response`, **no fallback**. The provider most likely billed; another attempt could bill twice. | Settle at the estimate | no |
+| 429, 408, 5xx | Next target | Release this attempt; its reservation carries over to the next target | yes |
+| Connection not established, or body not sent in full | Next target | Release this attempt; reservation carries over | yes |
+| Sent, then timeout / connection reset / unreadable response | Next target, after reserving the estimate again (refused → `429 budget_exceeded`) | Settle this attempt at the estimate | yes |
+| 401, 403 | Next target, log `provider_config_error`. The client sent an alias, so a wrong key is our configuration's fault, not the client's. | Release this attempt; reservation carries over | yes |
+| 404 | Next target, log `provider_config_error` (most likely a wrong model id in our configuration). | Release this attempt; reservation carries over | no |
+| 3xx | Redirects are not followed. Next target, log `provider_config_error` (most likely a wrong `BaseUrl`). | Release this attempt; reservation carries over | no |
+| Circuit open | Skip the target without calling it. If every target is skipped → `503 upstream_circuit_open`. | Nothing for this target; release if every target is skipped | — |
+| Any other 4xx (400, 413, 422, …) | Return to client, **no fallback** | Release | no |
 
 **Why 401/403 count toward the breaker and 404 doesn't.** The breaker is per provider. 401 and 403 are provider-wide — a wrong, expired or unauthorized key. If they didn't count, a broken primary key would make every request try the primary first, fail, then fall back: a wasted attempt and added latency on every request, with the breaker never opening. 404 is usually model-specific — a wrong model id in one alias. Counting it would let one bad model id blackhole the healthy models on the same provider. So a 404 falls back and is logged and counted as `provider_config_error`; a persistent 404 costs only that alias one extra attempt and stays visible in metrics. Because of `MinimumThroughput` and `FailureRatio`, a single 401/403 doesn't open the breaker. A breaker per (provider, model) would handle 404 too, but it changes the per-provider design and isn't worth it in v0.
 
@@ -267,11 +272,11 @@ Decision per attempt:
 - Each provider has its own named `HttpClient` (`HttpClient.Timeout` disabled, redirects not followed, automatic response decompression so `usage` can be parsed) with a resilience pipeline: circuit breaker wrapping a per-attempt timeout, so timeouts count as failures. The breaker counts what the table above marks.
 - The Aspire ServiceDefaults template adds a standard resilience handler (which retries) to every `HttpClient`. Weir removes it; provider clients carry only their own pipeline.
 - `BaseUrl` is normalized to end with `/`, and requests use the relative path `chat/completions`, so both `…/openai/v1` and `…/v1beta/openai/` resolve correctly.
-- An overall deadline (default 60 s) covers all attempts. When it expires → 502, release.
+- An overall deadline (default 60 s) covers all attempts. When it expires → 502; an attempt in flight whose body was sent is settled at the estimate, otherwise the reservation is released (§5.4).
 - All timeouts and breaker settings come from configuration; tests use small values.
 - Upstream request headers are an allow-list: `Content-Type: application/json`, `Accept: application/json`, `User-Agent: Weir/<version>`, `Authorization: Bearer <provider key>` (only when the provider has a key), and W3C trace context (`traceparent`, `tracestate`) added by HttpClient instrumentation. The client's `Authorization` header and all other client headers are never forwarded (ADR-0001).
 - Upstream error response bodies are never logged; they can echo request content.
-- If the client disconnects, the upstream call is cancelled and the reservation released (with `CancellationToken.None`, §5.4).
+- If the client disconnects, the upstream call is cancelled. If its body was already sent, the attempt is settled at the estimate; otherwise the reservation is released. Either way with `CancellationToken.None` (§5.4, ADR-0003), and the log row is 499 / `client_disconnected` (§5.6).
 
 ### 5.6 Usage log
 Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_code, prompt_tokens, completion_tokens, estimated_tokens, usage_estimated, cost_usd (numeric, nullable), latency_ms, attempts, fallback_used, created_at`.
@@ -331,11 +336,12 @@ Integration tests: WebApplicationFactory + Testcontainers PostgreSQL + in-proces
 **Fallback**
 11. Primary returns 429 → secondary used, `fallback_used = true`, `attempts = 2`.
 12. Primary returns 500, times out, returns 401, 403 or 404 → secondary used.
+12b. **Billed attempt before fallback:** primary times out after the request body was sent → the primary attempt is settled at the estimate, a new reservation is made for the secondary, and the secondary serves: `used_tokens` = estimate + secondary's actual usage, `reserved_tokens` = 0, one log row with `attempts = 2` and `usage_estimated = true`. If the new reservation is refused → 429 `budget_exceeded`, secondary **not** called, `used_tokens` = estimate.
 13. Primary circuit open → primary skipped without a call; secondary serves with `attempts = 1`, `fallback_used = true`.
 13b. Every target's circuit open → 503 `upstream_circuit_open` with `Retry-After`, no upstream call, reservation released.
 14. Primary returns 400 → 400 returned to client, secondary **not** called, reservation released.
-15. All targets fail → 502 `upstream_unavailable`, reservation released, log row with `error_code`.
-15b. Client disconnects during the upstream call → the call is cancelled and the reservation released.
+15. All targets answer with a failure status (5xx, 429, …) → 502 `upstream_unavailable`, reservation released, log row with `error_code`. Targets that timed out after their body was sent are settled at the estimate instead (12b).
+15b. Client disconnects during the upstream call, after the request body was sent → the call is cancelled, the estimate is settled (not released), log row 499 `client_disconnected` with `usage_estimated = true`. A disconnect before the body was sent → reservation released.
 
 **Rate limiting**
 16. RPM exceeded → 429 `rate_limited` with `Retry-After` and the OpenAI error body; no `request_log` row.
@@ -421,9 +427,10 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 ## 12. Known limitations (v0) — copy into the README
 - **Single replica.** Rate limiter, tenant cache and startup migrations assume one instance. The gateway is a single point of failure.
 - **Thinking tokens make overrun the normal case.** Three of the four v0 models think at their default level (`gemini-3.1-flash-lite` did only at `high`); a one-line answer cost up to ~360 thinking tokens in the smoke test (§5.4, `docs/pricing-sources.md`). A request without `max_tokens` reserves `DefaultCompletionReserve`, which thinking can exceed. Clients can lower thinking with `reasoning_effort`.
-- **Budget overrun is possible, and its bound is loose.** Actual usage can exceed the estimate: no completion limit is sent upstream, so a request without `max_tokens` reserves `DefaultCompletionReserve` but can produce up to the model's maximum output; non-OpenAI tokenizers, images and tools add to the gap. The worst case per tenant is roughly (requests in flight at once) × (model's maximum output) — the RPM limit caps the arrival rate, not the overlap. `used` can go over the limit; later requests are then refused. `request_log.estimated_tokens` records the estimate so the gap can be measured (§13).
+- **Budget overrun is possible, and its bound is loose.** Actual usage can exceed the estimate: no completion limit is sent upstream, so a request without `max_tokens` reserves `DefaultCompletionReserve` but can produce up to the model's maximum output; non-OpenAI tokenizers and images given by URL add to the gap. The worst case per tenant is roughly (requests in flight at once) × (model's maximum output) — the RPM limit caps the arrival rate, not the overlap. `used` can go over the limit; later requests are then refused. `request_log.estimated_tokens` records the estimate so the gap can be measured (§13).
 - **Leaked reservations.** If the process dies between reserve and settle, or settlement fails, the reservation stays until the UTC day rolls over. It errs toward over-counting. A shutdown grace period ≥ 65 s (§9) keeps deploys from causing this, but doesn't cover crashes. (v2: reservation rows with a TTL.)
-- **Billed but not counted.** A timed-out or client-cancelled call is released, but the provider may still have billed it.
+- **Counted but maybe not billed.** An attempt that was sent and then timed out, broke off or lost its client is settled at the estimate, because the provider may have billed it (ADR-0003). If the provider didn't bill it, the tenant has lost that budget. With fallback, a request can cost up to (number of targets) × estimate. An unreliable provider therefore uses up tenants' budgets; the circuit breaker limits how often.
+- **Images are estimated by their bytes.** Images are outside v0's scope. A content part that isn't text counts as the UTF-8 length of its JSON, which isn't a token count. A base64 data URI is heavily over-estimated, so a request with a large inline image can be refused (400 over the daily limit, or 429) although its real cost would fit. An image given by URL is under-estimated, because only the URL's bytes count. Settlement uses the provider's reported usage either way.
 - **Broken 2xx bodies are counted at the estimate.** A 2xx whose body isn't a JSON object is answered with 502 and settled at the estimate; the provider most likely billed the real amount. There is no fallback, to avoid a second bill.
 - **Client errors aren't tried elsewhere.** A provider 4xx other than 401/403/404/408/429 is returned to the client without fallback, though another provider might have accepted the request (provider-specific parameters, a different context window).
 - **Misleading `Retry-After` near the limit.** `budget_exceeded` points to the next UTC midnight even when only in-flight reservations block the request and would free up sooner.
