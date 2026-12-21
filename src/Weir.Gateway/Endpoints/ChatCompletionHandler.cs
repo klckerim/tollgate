@@ -67,7 +67,7 @@ public sealed partial class ChatCompletionHandler(
     {
         ArgumentNullException.ThrowIfNull(context);
         var tenant = context.GetTenant();
-        var call = new Call(tenant.Id, timeProvider.GetTimestamp());
+        var call = new Call(tenant.Id, timeProvider.GetTimestamp(), context.Features.Get<RequestOutcome>());
         var aborted = context.RequestAborted;
 
         var limit = options.Value.MaxRequestBodyBytes;
@@ -118,7 +118,7 @@ public sealed partial class ChatCompletionHandler(
         {
             // Usually the client left before the statement was sent, so nothing was reserved. If the statement's own
             // timeout fired instead, it may have committed and nobody can release it: the case ADR-0002 accepts.
-            await logWriter.WriteAsync(Log(call, ClientClosedRequest, ClientDisconnected));
+            await WriteLogAsync(call, Log(call, ClientClosedRequest, ClientDisconnected));
             return Results.Empty;
         }
         catch (Exception exception) when (DatabaseFailures.IsDatabaseFailure(exception) || exception is OperationCanceledException)
@@ -151,11 +151,13 @@ public sealed partial class ChatCompletionHandler(
             // The client may have left while the reserve ran; then it must not cost an upstream call (ADR-0002).
             if (await budget.ReleaseIfAbortedAsync(reservation, Log(call, ClientClosedRequest, ClientDisconnected), aborted))
             {
+                call.Written(ClientDisconnected);
                 return Results.Empty;
             }
         }
         catch (Exception exception)
         {
+            call.Written(ClientDisconnected);
             ReleaseFailed(exception, reservation);
             return Results.Empty;
         }
@@ -185,11 +187,11 @@ public sealed partial class ChatCompletionHandler(
                         : Log(call, UpstreamUnavailable.StatusCode, UpstreamUnavailable.Code);
                     if (held is null)
                     {
-                        await logWriter.WriteAsync(log);
+                        await WriteLogAsync(call, log);
                     }
                     else
                     {
-                        await ReleaseAsync(held, log);
+                        await ReleaseAsync(call, held, log);
                     }
 
                     return gone ? Results.Empty : UpstreamUnavailable.ToResult();
@@ -249,7 +251,7 @@ public sealed partial class ChatCompletionHandler(
                             var billed = reported ?? estimated;
                             call.FallbackUsed = index > 0;
                             finished = true;
-                            var remaining = await SettleAsync(held, billed.Total, Log(
+                            var remaining = await SettleAsync(call, held, billed.Total, Log(
                                 call, upstream.StatusCode, errorCode: null, billed, usageEstimated: reported is null,
                                 prices.CostUsd(target, billed)));
                             return new UpstreamResult(upstream, target, call.Attempts, remaining);
@@ -258,7 +260,7 @@ public sealed partial class ChatCompletionHandler(
                     case AttemptAction.Return:
                         call.FallbackUsed = index > 0;
                         finished = true;
-                        await ReleaseAsync(held, Log(call, upstream!.StatusCode, UpstreamClientError));
+                        await ReleaseAsync(call, held, Log(call, upstream!.StatusCode, UpstreamClientError));
                         return new UpstreamResult(upstream, target, call.Attempts, budgetRemaining: null);
 
                     case AttemptAction.ReturnInvalidResponse:
@@ -297,7 +299,7 @@ public sealed partial class ChatCompletionHandler(
             {
                 // Nothing was called: the original reservation is still held.
                 context.Response.Headers.RetryAfter = BreakSeconds();
-                await ReleaseAsync(held!, Log(call, UpstreamCircuitOpen.StatusCode, UpstreamCircuitOpen.Code));
+                await ReleaseAsync(call, held!, Log(call, UpstreamCircuitOpen.StatusCode, UpstreamCircuitOpen.Code));
                 return UpstreamCircuitOpen.ToResult();
             }
 
@@ -305,11 +307,11 @@ public sealed partial class ChatCompletionHandler(
             var failed = Log(call, UpstreamUnavailable.StatusCode, UpstreamUnavailable.Code);
             if (held is null)
             {
-                await logWriter.WriteAsync(failed);
+                await WriteLogAsync(call, failed);
             }
             else
             {
-                await ReleaseAsync(held, failed);
+                await ReleaseAsync(call, held, failed);
             }
 
             return UpstreamUnavailable.ToResult();
@@ -321,7 +323,7 @@ public sealed partial class ChatCompletionHandler(
             var decision = AttemptDecision.ForAbandoned(attempt?.RequestSent == true);
             if (held is null)
             {
-                await logWriter.WriteAsync(Log(call, InternalError.StatusCode, InternalError.Code));
+                await WriteLogAsync(call, Log(call, InternalError.StatusCode, InternalError.Code));
             }
             else
             {
@@ -382,13 +384,13 @@ public sealed partial class ChatCompletionHandler(
     {
         if (decision.Budget == AttemptBudget.Release)
         {
-            await ReleaseAsync(reservation, Log(call, statusCode, errorCode));
+            await ReleaseAsync(call, reservation, Log(call, statusCode, errorCode));
             return;
         }
 
         var cost = call.Target is { } target ? prices.CostUsd(target, estimated) : null;
         await SettleAsync(
-            reservation, estimated.Total, Log(call, statusCode, errorCode, estimated, usageEstimated: true, cost));
+            call, reservation, estimated.Total, Log(call, statusCode, errorCode, estimated, usageEstimated: true, cost));
     }
 
     /// <summary>
@@ -425,7 +427,7 @@ public sealed partial class ChatCompletionHandler(
         }
         catch (OperationCanceledException) when (aborted.IsCancellationRequested)
         {
-            await logWriter.WriteAsync(Log(call, ClientClosedRequest, ClientDisconnected));
+            await WriteLogAsync(call, Log(call, ClientClosedRequest, ClientDisconnected));
             return (null, Results.Empty);
         }
         catch (Exception exception) when (DatabaseFailures.IsDatabaseFailure(exception) || exception is OperationCanceledException)
@@ -444,11 +446,13 @@ public sealed partial class ChatCompletionHandler(
         {
             if (await budget.ReleaseIfAbortedAsync(reservation, Log(call, ClientClosedRequest, ClientDisconnected), aborted))
             {
+                call.Written(ClientDisconnected);
                 return (null, Results.Empty);
             }
         }
         catch (Exception exception)
         {
+            call.Written(ClientDisconnected);
             ReleaseFailed(exception, reservation);
             return (null, Results.Empty);
         }
@@ -464,16 +468,24 @@ public sealed partial class ChatCompletionHandler(
 
     private async Task<IResult> RejectAsync(Call call, ApiError error)
     {
-        await logWriter.WriteAsync(Log(call, error.StatusCode, error.Code));
+        await WriteLogAsync(call, Log(call, error.StatusCode, error.Code));
         return error.ToResult();
+    }
+
+    /// <summary>Writes a log row without a budget change; it is the request's outcome.</summary>
+    private Task WriteLogAsync(Call call, RequestLog log)
+    {
+        call.Written(log);
+        return logWriter.WriteAsync(log);
     }
 
     /// <summary>
     /// Settles and returns the remaining budget, or null if the statement failed. The provider did the work, so the
     /// client gets its answer either way; the failure is logged and counted, and the reservation stays (SPEC §5.4).
     /// </summary>
-    private async Task<long?> SettleAsync(Reservation reservation, long actualTokens, RequestLog log)
+    private async Task<long?> SettleAsync(Call call, Reservation reservation, long actualTokens, RequestLog log)
     {
+        call.Written(log);
         try
         {
             return await budget.SettleAsync(reservation, actualTokens, log);
@@ -487,8 +499,9 @@ public sealed partial class ChatCompletionHandler(
     }
 
     /// <summary>Releases; a failure is logged and counted like a failed settle, and the answer stays the same.</summary>
-    private async Task ReleaseAsync(Reservation reservation, RequestLog log)
+    private async Task ReleaseAsync(Call call, Reservation reservation, RequestLog log)
     {
+        call.Written(log);
         try
         {
             await budget.ReleaseAsync(reservation, log);
@@ -561,7 +574,7 @@ public sealed partial class ChatCompletionHandler(
     }
 
     /// <summary>What the log row needs to know about the request so far.</summary>
-    private sealed class Call(Guid tenantId, long startedAt)
+    private sealed class Call(Guid tenantId, long startedAt, RequestOutcome? outcome)
     {
         public Guid TenantId { get; } = tenantId;
 
@@ -586,6 +599,26 @@ public sealed partial class ChatCompletionHandler(
 
         /// <summary>Their cost; null as soon as one of them has no price.</summary>
         public decimal? BilledCost { get; private set; }
+
+        /// <summary>The request's log row is being written: its error code is the <c>weir.requests</c> outcome.</summary>
+        public void Written(RequestLog log)
+        {
+            if (outcome is not null)
+            {
+                outcome.Outcome = log.ErrorCode ?? RequestOutcome.Ok;
+                outcome.Alias = log.Alias;
+            }
+        }
+
+        /// <summary>The client left and its reservation was released: the row says <paramref name="errorCode"/>.</summary>
+        public void Written(string errorCode)
+        {
+            if (outcome is not null)
+            {
+                outcome.Outcome = errorCode;
+                outcome.Alias = Alias;
+            }
+        }
 
         public void AddBilled(BilledTokens tokens, decimal? cost)
         {

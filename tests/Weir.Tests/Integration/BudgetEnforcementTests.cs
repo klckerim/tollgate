@@ -148,7 +148,7 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         await using var gateway = await StartAsync(primary, clock: clock);
         await gateway.SeedUsageAsync(used: 10_000);
         await gateway.SeedUsageAsync(used: 123, day: Today.AddDays(1));
-        using var settleFailures = new CounterRecorder(gateway.Services, WeirMetrics.MeterName, "weir.settle.failures");
+        using var settleFailures = new MetricRecorder(gateway.Services, WeirMetrics.MeterName, "weir.settle.failures");
 
         using var response = await gateway.PostAsync();
 
@@ -191,7 +191,7 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         const int Burst = 10 * Fit;
         var primary = new FakeProvider();
         await using var gateway = await StartAsync(primary, maxPoolSize: 20);
-        using var settleFailures = new CounterRecorder(gateway.Services, WeirMetrics.MeterName, "weir.settle.failures");
+        using var settleFailures = new MetricRecorder(gateway.Services, WeirMetrics.MeterName, "weir.settle.failures");
 
         // The budget fits exactly Fit requests at the app's own estimate, and the provider bills exactly the estimate.
         var estimate = gateway.Estimate(RequestBody);
@@ -470,7 +470,7 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
             await gateway.ExecuteAsync("ALTER TABLE request_log RENAME TO request_log_gone");
             return FakeProvider.Json(HttpStatusCode.OK, CompletionBody);
         });
-        using var settleFailures = new CounterRecorder(gateway.Services, WeirMetrics.MeterName, "weir.settle.failures");
+        using var settleFailures = new MetricRecorder(gateway.Services, WeirMetrics.MeterName, "weir.settle.failures");
 
         using var response = await gateway.PostAsync();
 
@@ -493,7 +493,7 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
             await gateway.ExecuteAsync("ALTER TABLE request_log RENAME TO request_log_gone");
             return FakeProvider.Json(HttpStatusCode.BadRequest, ErrorBody);
         });
-        using var settleFailures = new CounterRecorder(gateway.Services, WeirMetrics.MeterName, "weir.settle.failures");
+        using var settleFailures = new MetricRecorder(gateway.Services, WeirMetrics.MeterName, "weir.settle.failures");
 
         using var response = await gateway.PostAsync();
 
@@ -508,7 +508,7 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
     {
         var primary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);
         await using var gateway = await StartAsync(primary);
-        using var settleFailures = new CounterRecorder(gateway.Services, WeirMetrics.MeterName, "weir.settle.failures");
+        using var settleFailures = new MetricRecorder(gateway.Services, WeirMetrics.MeterName, "weir.settle.failures");
 
         using var response = await gateway.PostAsync();
 

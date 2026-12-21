@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Options;
 using Weir.Gateway.Auth;
 using Weir.Gateway.Endpoints;
+using Weir.Gateway.Usage;
 
 namespace Weir.Gateway.RateLimiting;
 
@@ -63,7 +64,8 @@ public static class RateLimitingExtensions
                 using var lease = limiter.Acquire(context);
                 if (!lease.IsAcquired)
                 {
-                    await RateLimitRejection.WriteAsync(context, lease, TokenBuckets.Period(limiter.PermitsPerMinute));
+                    await RateLimitRejection.WriteAsync(
+                        context, lease, TokenBuckets.Period(limiter.PermitsPerMinute), RequestOutcome.IpRateLimited);
                     return;
                 }
             }
@@ -86,7 +88,8 @@ public static class RateLimitingExtensions
                 using var lease = limiter.Acquire(tenant);
                 if (!lease.IsAcquired)
                 {
-                    await RateLimitRejection.WriteAsync(context, lease, TokenBuckets.Period(tenant.RpmLimit));
+                    await RateLimitRejection.WriteAsync(
+                        context, lease, TokenBuckets.Period(tenant.RpmLimit), RateLimitRejection.RateLimited);
                     return;
                 }
             }
