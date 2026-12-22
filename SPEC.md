@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.10 · Owner: Kerim · Last updated: 2026-12-22
+Status: Draft v0.11 · Owner: Kerim · Last updated: 2026-12-22
 
 ---
 
@@ -247,7 +247,7 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
 
 - A provider's `BaseUrl` must be absolute `http` or `https`, and **`https` when the provider has an `ApiKey`** (loopback addresses excepted, for local fakes): the key must never travel in clear text. Checked at startup; the app refuses to start otherwise.
 - `MaxResponseBodyBytes` (§5.1) caps how much of an upstream response is buffered, so a misbehaving provider can't exhaust memory.
-- The `mock` provider and alias (MockProvider, §5.8) exist **only in `appsettings.Development.json`**, for local runs. The provider has no key, so `http` is allowed. Production configuration never contains them.
+- The `mock` provider and the `mock` and `demo-fallback` aliases (MockProvider, §5.8) exist **only in `appsettings.Development.json`**, for local runs. The provider has no key, so `http` is allowed. Production configuration never contains them. `demo-fallback` is `mock` then `secondary` / `gemini-helium`: with MockProvider in `server_error` it shows a real fallback (`x-weir-attempts: 2`, `weir.fallbacks`) locally. It calls the real secondary provider, so it is for manual demos only, never for tests or k6.
 - `IpRateLimit` and `ForwardedHeaders` are described in §5.3. Production sets `ForwardedHeaders.Enabled = true` and `KnownNetworks` explicitly (§9).
 
 `Pricing` is an array, not a dictionary keyed by model id: model ids can contain `:` or `/`, and `:` is the .NET configuration key separator. A model with no price gets `cost_usd = null` and a warning metric; the request is not failed. Startup validation rejects a price for an unknown provider, an empty model, a negative price or a (provider, model) priced twice. `OutputPer1M` is the provider's output price *including thinking tokens*. Prices change: re-check them against `docs/pricing-sources.md` when changing a model.
