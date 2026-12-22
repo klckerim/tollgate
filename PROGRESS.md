@@ -1,7 +1,9 @@
 # Progress
 
 ## Last session
-2026-12-23 — Roadmap changed (cleanup → local demo → Weir Console → deploy); Azure dropped, ADR-0005 (Render + Neon) Proposed, SPEC v0.13. Pre-deploy cleanup items 1–3 of 9 done (SPEC v0.16), stopped at ~50 % context. `verify.sh full` green, 542/542.
+2026-12-23 (2) — Cold-connect hang solved (cause: this machine's DNS, not the gateway) and cleanup items 4–5 done; stopped at ~50 % context before item 6. `verify.sh full` green, 546/546, four runs, no flaky test seen.
+
+Earlier 2026-12-23 — Roadmap changed (cleanup → local demo → Weir Console → deploy); Azure dropped, ADR-0005 (Render + Neon) Proposed. Pre-deploy cleanup items 1–3 done (SPEC v0.16).
 
 Previous: 2026-12-22 (2) — Follow-ups before step 10. Development-only `demo-fallback` alias (`f42f158`, SPEC v0.11; secondary switched from Gemini helium to Groq in SPEC v0.12) with a live fallback demo; k6 re-measured with a Release gateway (`9b6de43`); MockProvider hardening deferred to v1 (user decision); PR #5 `feat/v0` → `main` opened. `verify.sh full` green, 533/533. The user merges PR #5.
 
@@ -151,11 +153,11 @@ Done:
 1. `7500f63` OTLP log audit. `LogExportAuditTests` renders every exported log record (message, attributes, scopes, exception with stack) at `Trace` across success, malformed body, unknown key, upstream 500 echoing the prompt, non-JSON 2xx, failed settle/log, failed reserve, rejected DB login. No key, key hash, provider key, password or prompt/completion text found. Mutation-checked (EF `EnableSensitiveDataLogging` → key hash leaks → red). Hardening: `BaseUrl` with user info/query/fragment refused at startup; `Microsoft.EntityFrameworkCore` and `System.Net.Http.HttpClient` ship at `Warning` (volume, not secrets). SPEC v0.14 §5.5, §5.7.
 2. `e706ab4` `Weir:Timeouts:ConnectSeconds` (5 s) → `SocketsHttpHandler.ConnectTimeout`; a timed-out connect is released and falls back. Test with a never-completing `ConnectCallback`, mutation-checked. No "connect ≤ attempt" validator rule (harmless if violated; would force every short-attempt test to set it). SPEC v0.15. **But see the connect-hang finding below: it does not fix the cold-connect 502.**
 3. `47f9619` `gemini-3.5-flash-lite` is the secondary of `fast` and `writer` (smoke test: 8/8 once connected; helium 2/8). Price $0.30 / $2.50 checked verbatim on the official page. Results table in `docs/pricing-sources.md`. SPEC v0.16.
+- Connect hang: `fb41f6c` **Cold-connect hang — root cause: the machine's DNS.** Spans (Development-only `Experimental.System.Net.*` sources) showed the 30 s in `DNS lookup` inside `connection_setup` (5 s when cut, or 30 s ending in `host_not_found`); no socket/TLS span. The Wi-Fi router (192.168.0.1, hotspot) drops one of two parallel queries for uncached names; mDNSResponder always sends A+AAAA together → `getaddrinfo` waits ~30 s and fails. Proven with raw UDP (parallel vs sequential) and random subdomains; the earlier "fast probe" hit a cache. A running system DNS lookup isn't cancellable on macOS, so `ConnectTimeout` only cuts requests queued behind it (SPEC v0.17 §5.5). Added: startup `ProviderHandlerReport` (real handler: `SocketsHttpHandler`, ConnectTimeout 5 s, idle 1 min, lifetime ∞, no proxy, HandlerLifetime 2 min; test mutation-checked), `scripts/dns-check.cs` (exit 1 = slow), `docs/troubleshooting.md` (cause, fix, dashboard walkthrough). Not changed, with reasons in the interview notes: no custom `ConnectCallback`; no pool tuning (after 20 idle min there is no pooled connection — the after-idle hang was DNS TTL expiry); ADR-0003 dead-connection billing was already covered by `Connection_reset_after_the_body_was_received_on_a_real_handler_settles_the_estimate`.
+4. `8fc9adf` CLAUDE.md: real-clock exceptions for the DB statement timeouts and `ConnectTimeout`, with reasons.
+5. `ffcb1eb` Migration retry: capped exponential backoff (`Database:MigrationRetryDelay` 5 s → `MigrationRetryMaxDelay` 60 s), stack logged once, then one-line warnings. SPEC v0.18 §9.
 
 Next, in this order (decisions already made by the user):
-- **NEW, do first — in-process connect hang (found in item 3):** inside the gateway, requests to `generativelanguage.googleapis.com` wait in `HttpConnectionWaiter.WaitForConnection` for the whole 30 s attempt (`timed out: True, request sent: False`), and the 5 s `ConnectTimeout` doesn't cut them. Reproduced: rounds 1–2 of the smoke test (all three models), 3 of 3 calls after ~20 idle minutes, and right after a restart (2 calls hung, 3rd answered after 29 s). A standalone .NET 10 file-based app on the same machine (`Dns.GetHostAddressesAsync` + `SocketsHttpHandler { ConnectTimeout = 5 s }`) resolved in ~10 ms (8× IPv4 + 8× IPv6 addresses) and connected in 0.3–0.8 s each time. Same symptom as the step 9 Groq cold-connect 502. Unchecked hypotheses: IPv6 addresses tried first in-process (this machine has no IPv6 route), a connection attempt that isn't bound by `ConnectTimeout`, HTTP version negotiation, something in the gateway's handler chain. Next step: a `System.Net.Sockets`/`System.Net.Http` EventSource trace (or `dotnet-trace`, needs approval as a new tool) of one cold request; compare with the probe. It will break the local demo, so it comes before roadmap item 2.
-- 4. CLAUDE.md: `BudgetStore` / `RequestLogWriter` timeouts stay on the real clock — write the exception with its reason (guard against a real DB hang; with a fake clock they would never fire). Add `SocketsHttpHandler.ConnectTimeout` to the same exception list (its own clock; the connect test uses 0.2 s real time).
-- 5. Migration retry: capped exponential backoff (5 s → 60 s, cap from config), less log noise.
 - 6. k6: warm-up phase, p95 < 30 ms as a k6 threshold; short look at the 83 ms spikes, note if no cause found.
 - 7. Two fake clocks: move tests off `Infrastructure/FakeTimeProvider` to the official one and delete ours if reasonable; otherwise write down why. Note: `BudgetGateway` defaults to the hand-written one, whose timers are real.
 - 8a. Estimator: count legacy `functions` like `tools` (UTF-8 bytes), with a test.
@@ -166,7 +168,8 @@ Next, in this order (decisions already made by the user):
 Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `main` (dispatch and schedule), so `audit` mode works on a runner.
 
 ## Next step
-- Start with the in-process connect hang (above), then cleanup items 4–8b.
+- **Before the demo, on this network:** run `dotnet run scripts/dns-check.cs`. If it says SLOW, set the Wi-Fi DNS to e.g. `1.1.1.1` (System Settings → Network → Wi-Fi → Details → DNS) or use another network; otherwise every cold provider call hangs 30 s (`docs/troubleshooting.md`).
+- Then cleanup items 6, 7, 8a, 8b (above), then wrap up; the demo script is the session after.
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
 1. Scaffold — 1.1 repo plumbing + Gateway + Tests + `/health/live` (+ `UserSecretsId`) · 1.2 ServiceDefaults without the standard resilience handler · 1.3 CI workflow (AC 17)
