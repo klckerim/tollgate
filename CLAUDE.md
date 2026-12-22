@@ -42,7 +42,7 @@ Read these before working:
   - `Microsoft.ML.Tokenizers`, `Microsoft.ML.Tokenizers.Data.O200kBase`
   - `OpenTelemetry.*`, `Azure.Monitor.OpenTelemetry.AspNetCore`
   - Local tools (`dotnet-tools.json`): `dotnet-ef`
-  - Tests: xUnit v3, `Microsoft.AspNetCore.Mvc.Testing`, `Testcontainers.PostgreSql`. No VSTest packages (`Microsoft.NET.Test.Sdk`, `xunit.runner.visualstudio`): `dotnet test` and C# Dev Kit both run xunit.v3 natively over MTP.
+  - Tests: xUnit v3, `Microsoft.AspNetCore.Mvc.Testing`, `Testcontainers.PostgreSql`, `Microsoft.Extensions.TimeProvider.Testing` (its `FakeTimeProvider` drives timers). No VSTest packages (`Microsoft.NET.Test.Sdk`, `xunit.runner.visualstudio`): `dotnet test` and C# Dev Kit both run xunit.v3 natively over MTP.
 - Ask before adding anything else. In particular: no FluentAssertions (commercial license since v8; use xUnit `Assert`), no mocking library (fakes are hand-written), no MediatR, no Newtonsoft.Json.
 
 ## Code rules
@@ -71,10 +71,12 @@ Read these before working:
 - Budget tests, especially concurrency (criterion 8) and day rollover (criterion 9), run against real PostgreSQL. Never an in-memory database.
 - Tests set small timeouts and breaker thresholds through configuration; no test should wait more than a few seconds.
 - Flaky tests are bugs: fix the root cause, never retry or skip.
+- A test that needs a timer to fire in a given phase (attempt timeout, overall deadline) drives the gateway's clock: `Microsoft.Extensions.Time.Testing.FakeTimeProvider` passed as `clock:`, wait until the fake provider has the call, then `Advance`. Never a real-time window. The hand-written `Infrastructure/FakeTimeProvider` only fixes the date; its timers are real.
 - Unit tests for pure logic: estimator, key hashing, pricing, the fallback decision table.
 
 ## Definition of done (every step)
 - `dotnet build` with zero warnings, `dotnet test` green, `dotnet format` clean.
+- Never commit while `scripts/verify.sh full` is red, even when the failing test looks unrelated to the change: stop and ask.
 - New behavior is covered by a test.
 - Committed with a Conventional Commit message, e.g. `feat(budget): reserve tokens atomically`.
 - SPEC or an ADR updated if the step changed a decision.
