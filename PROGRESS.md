@@ -1,7 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-23 — Roadmap changed (cleanup → local demo → Weir Console → deploy); Azure dropped, ADR-0005 (Render + Neon) Proposed, SPEC v0.13.
+2026-12-23 — Roadmap changed (cleanup → local demo → Weir Console → deploy); Azure dropped, ADR-0005 (Render + Neon) Proposed, SPEC v0.13. Pre-deploy cleanup items 1–3 of 9 done (SPEC v0.16), stopped at ~50 % context. `verify.sh full` green, 542/542.
 
 Previous: 2026-12-22 (2) — Follow-ups before step 10. Development-only `demo-fallback` alias (`f42f158`, SPEC v0.11; secondary switched from Gemini helium to Groq in SPEC v0.12) with a live fallback demo; k6 re-measured with a Release gateway (`9b6de43`); MockProvider hardening deferred to v1 (user decision); PR #5 `feat/v0` → `main` opened. `verify.sh full` green, 533/533. The user merges PR #5.
 
@@ -146,9 +146,27 @@ Previous: 2026-12-22 (2) — Follow-ups before step 10. Development-only `demo-f
 
 Platform: Azure is out. Candidate Render free web service + Neon free Postgres (both card-free, Frankfurt) — ADR-0005, **Proposed**; the user verifies that Render needs no card. SPEC v0.13 §9 carries the note. Nothing Azure-specific is built (OIDC, budget alert, Application Insights).
 
+## Pre-deploy cleanup (roadmap item 1) — approved list, 2026-12-23
+Done:
+1. `7500f63` OTLP log audit. `LogExportAuditTests` renders every exported log record (message, attributes, scopes, exception with stack) at `Trace` across success, malformed body, unknown key, upstream 500 echoing the prompt, non-JSON 2xx, failed settle/log, failed reserve, rejected DB login. No key, key hash, provider key, password or prompt/completion text found. Mutation-checked (EF `EnableSensitiveDataLogging` → key hash leaks → red). Hardening: `BaseUrl` with user info/query/fragment refused at startup; `Microsoft.EntityFrameworkCore` and `System.Net.Http.HttpClient` ship at `Warning` (volume, not secrets). SPEC v0.14 §5.5, §5.7.
+2. `e706ab4` `Weir:Timeouts:ConnectSeconds` (5 s) → `SocketsHttpHandler.ConnectTimeout`; a timed-out connect is released and falls back. Test with a never-completing `ConnectCallback`, mutation-checked. No "connect ≤ attempt" validator rule (harmless if violated; would force every short-attempt test to set it). SPEC v0.15. **But see the connect-hang finding below: it does not fix the cold-connect 502.**
+3. `47f9619` `gemini-3.5-flash-lite` is the secondary of `fast` and `writer` (smoke test: 8/8 once connected; helium 2/8). Price $0.30 / $2.50 checked verbatim on the official page. Results table in `docs/pricing-sources.md`. SPEC v0.16.
+
+Next, in this order (decisions already made by the user):
+- **NEW, do first — in-process connect hang (found in item 3):** inside the gateway, requests to `generativelanguage.googleapis.com` wait in `HttpConnectionWaiter.WaitForConnection` for the whole 30 s attempt (`timed out: True, request sent: False`), and the 5 s `ConnectTimeout` doesn't cut them. Reproduced: rounds 1–2 of the smoke test (all three models), 3 of 3 calls after ~20 idle minutes, and right after a restart (2 calls hung, 3rd answered after 29 s). A standalone .NET 10 file-based app on the same machine (`Dns.GetHostAddressesAsync` + `SocketsHttpHandler { ConnectTimeout = 5 s }`) resolved in ~10 ms (8× IPv4 + 8× IPv6 addresses) and connected in 0.3–0.8 s each time. Same symptom as the step 9 Groq cold-connect 502. Unchecked hypotheses: IPv6 addresses tried first in-process (this machine has no IPv6 route), a connection attempt that isn't bound by `ConnectTimeout`, HTTP version negotiation, something in the gateway's handler chain. Next step: a `System.Net.Sockets`/`System.Net.Http` EventSource trace (or `dotnet-trace`, needs approval as a new tool) of one cold request; compare with the probe. It will break the local demo, so it comes before roadmap item 2.
+- 4. CLAUDE.md: `BudgetStore` / `RequestLogWriter` timeouts stay on the real clock — write the exception with its reason (guard against a real DB hang; with a fake clock they would never fire). Add `SocketsHttpHandler.ConnectTimeout` to the same exception list (its own clock; the connect test uses 0.2 s real time).
+- 5. Migration retry: capped exponential backoff (5 s → 60 s, cap from config), less log noise.
+- 6. k6: warm-up phase, p95 < 30 ms as a k6 threshold; short look at the 83 ms spikes, note if no cause found.
+- 7. Two fake clocks: move tests off `Infrastructure/FakeTimeProvider` to the official one and delete ours if reasonable; otherwise write down why. Note: `BudgetGateway` defaults to the hand-written one, whose timers are real.
+- 8a. Estimator: count legacy `functions` like `tools` (UTF-8 bytes), with a test.
+- 8b. Memory: global concurrent-request limit on `/v1/chat/completions` (config, suggested 32) → 503 + `Retry-After`, OpenAI error shape, no log row, a metric, applied before the reservation; `MaxResponseBodyBytes` default 16 → 4 MiB with the reason in the SPEC; §12: remaining risk = limit × `MaxResponseBodyBytes` vs instance RAM (~512 MB on Render free).
+- Then wrap up and stop; the demo script (roadmap item 2) is the session after.
+- Before committing 8b (a feature touching input handling): run `code-reviewer` and `security-reviewer`.
+
+Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `main` (dispatch and schedule), so `audit` mode works on a runner.
+
 ## Next step
-- Pre-deploy cleanup (roadmap item 1): inventory of open items, sorted into (a) platform-independent / now, (b) deploy-platform dependent / deferred to deploy, (c) Console or v1 scope. Wait for the user's approval of the list, then one commit per item.
-- PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `main` (workflow_dispatch 2026-12-22 02:49, schedule 12:42), so `audit` mode works on a runner.
+- Start with the in-process connect hang (above), then cleanup items 4–8b.
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
 1. Scaffold — 1.1 repo plumbing + Gateway + Tests + `/health/live` (+ `UserSecretsId`) · 1.2 ServiceDefaults without the standard resilience handler · 1.3 CI workflow (AC 17)
@@ -163,13 +181,15 @@ Platform: Azure is out. Candidate Render free web service + Neon free Postgres (
 10. Delivery (last, after the demo and the Console; target per ADR-0005) — 10.1 Dockerfile · 10.2 deploy workflow, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
+- **(2026-12-23) One unidentified test failure:** the first `verify.sh full` after the ConnectTimeout change reported 1 failed of 542; the output was cut by `tail`, so the test is unknown. 19 reruns (suite and full verify) were green. Treat as a flaky test until found: always save `verify.sh` output to a file. CI on push is a further sample.
+- **(2026-12-23) GNU `timeout` doesn't exist on this machine** (macOS): use `perl -e 'alarm N; exec @ARGV' …`. An earlier "mutation check" with `timeout` silently didn't run; it was redone properly.
 - ~~(step 9) MockProvider hardening~~ → decided: before the v1 public deploy (see "Decided, not yet implemented").
 - ~~(step 9) Fallback against MockProvider~~ → closed by the `demo-fallback` alias (mock → real secondary), SPEC v0.11.
 - **(step 9) k6 tail:** with a Release gateway the 200 req/s p99 is 6.4 ms (Debug 37 ms), so most of the tail was the Debug build. Still open: 83 ms max spikes with a warm gateway (pool queueing or GC?), no warm-up phase in the script, and the 30 ms budget is checked by `run-overhead.sh` from `summary.json`, not by a k6 threshold.
 - **(step 9) Release under the AppHost:** the Aspire CLI can't run Release builds, so the k6 method starts the gateway by hand. Fine for now; revisit if measurements become routine (e.g. a script that starts the Release gateway with the AppHost's settings).
 
 The step 8 items below were reviewed and accepted by the user on 2026-12-22; they stay listed as known trade-offs.
-- **Real clock left in the gateway (found 2026-12-22, kept for now):** `BudgetStore` (`Budget/BudgetStore.cs`, the reserve/settle/release statement timeout) and `RequestLogWriter` (`Usage/RequestLogWriter.cs`, the log insert timeout) build `new CancellationTokenSource(options.Value.Timeout)` without `TimeProvider`. Every other gateway timer goes through `TimeProvider`: attempt timeout, overall deadline, breaker (`pipeline.TimeProvider`), tenant lookup timeout and cache expiry, migration retry delay. Keeping these two on the wall clock is arguably right (they guard against a real database hang, and a test with a driven clock would otherwise wait forever on a stuck statement), but it breaks the "TimeProvider for all time" rule. Decide: move them to `TimeProvider`, or list them as an exception in CLAUDE.md next to the rate limiters.
+- **Real clock left in the gateway (found 2026-12-22; user decided 2026-12-23: keep, document as an exception in CLAUDE.md — cleanup item 4):** `BudgetStore` (`Budget/BudgetStore.cs`, the reserve/settle/release statement timeout) and `RequestLogWriter` (`Usage/RequestLogWriter.cs`, the log insert timeout) build `new CancellationTokenSource(options.Value.Timeout)` without `TimeProvider`. Every other gateway timer goes through `TimeProvider`: attempt timeout, overall deadline, breaker (`pipeline.TimeProvider`), tenant lookup timeout and cache expiry, migration retry delay. Keeping these two on the wall clock is arguably right (they guard against a real database hang, and a test with a driven clock would otherwise wait forever on a stuck statement), but it breaks the "TimeProvider for all time" rule. Decide: move them to `TimeProvider`, or list them as an exception in CLAUDE.md next to the rate limiters.
 - (step 8 code review, accepted) An exception thrown inside `ProviderForwarder.SendAsync` (a Weir bug; it catches transport errors itself) records no `weir.upstream.duration` for that attempt.
 - (step 8) `weir.tenant` is the tenant's name; revisit if tenants become many (cardinality / ingestion cost).
 - (code review nit, step 7) A future anonymous `/v1` route would skip the tenant limiter silently (it needs an `AuthenticatedTenant`); today the fallback policy makes every route authenticated.
