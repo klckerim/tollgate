@@ -1,0 +1,33 @@
+name: Vulnerable packages
+
+# Advisories get published while nobody pushes. This runs the same check as `scripts/verify.sh full` once a day,
+# without the build and the tests: restore, then fail on any known-vulnerable package, direct or transitive.
+on:
+  schedule:
+    - cron: "17 5 * * *" # daily, 05:17 UTC (off the hour, when scheduled runs pile up)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vulnerable-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+
+jobs:
+  audit:
+    name: Restore and check for vulnerable packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      # Installs the SDK pinned in global.json.
+      - uses: actions/setup-dotnet@v6
+
+      - name: Audit
+        run: scripts/verify.sh audit
