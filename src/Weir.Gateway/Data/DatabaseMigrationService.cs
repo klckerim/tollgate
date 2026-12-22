@@ -16,6 +16,7 @@ internal sealed partial class DatabaseMigrationService(
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var failures = 0;
         while (true)
         {
             try
@@ -24,21 +25,37 @@ internal sealed partial class DatabaseMigrationService(
                 var db = scope.ServiceProvider.GetRequiredService<WeirDbContext>();
                 await db.Database.MigrateAsync(stoppingToken);
                 state.MarkComplete();
-                LogMigrated(logger);
+                LogMigrated(logger, failures + 1);
                 return;
             }
             catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
             {
-                LogMigrationFailed(logger, exception, options.Value.MigrationRetryDelay);
-            }
+                failures++;
+                var delay = options.Value.MigrationRetryDelayAfter(failures);
+                // A database that is still waking up fails the same way every time: the stack once, then one line each.
+                if (failures == 1)
+                {
+                    LogMigrationFailed(logger, exception, delay);
+                }
+                else
+                {
+                    LogMigrationStillFailing(logger, failures, exception.GetType().Name, exception.Message, delay);
+                }
 
-            await Task.Delay(options.Value.MigrationRetryDelay, timeProvider, stoppingToken);
+                await Task.Delay(delay, timeProvider, stoppingToken);
+            }
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Database migrations applied")]
-    private static partial void LogMigrated(ILogger logger);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Database migrations applied (attempt {Attempt})")]
+    private static partial void LogMigrated(ILogger logger, int attempt);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Applying database migrations failed; retrying in {RetryDelay}")]
     private static partial void LogMigrationFailed(ILogger logger, Exception exception, TimeSpan retryDelay);
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "Applying database migrations failed again (attempt {Attempt}, {ErrorType}: {ErrorMessage}); retrying in {RetryDelay}")]
+    private static partial void LogMigrationStillFailing(
+        ILogger logger, int attempt, string errorType, string errorMessage, TimeSpan retryDelay);
 }

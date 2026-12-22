@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.17 · Owner: Kerim · Last updated: 2026-12-23
+Status: Draft v0.18 · Owner: Kerim · Last updated: 2026-12-23
 
 ---
 
@@ -401,7 +401,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 - Docker multi-stage image → GitHub Container Registry. The package must be **public** so Container Apps can pull without credentials; check its visibility after the first push.
 - Azure Container Apps, Consumption plan, min replicas 0, **max replicas 1** (in-memory rate limiter and tenant cache). Liveness probe `/health/live`, readiness probe `/health/ready`.
 - PostgreSQL: a free-tier managed Postgres (e.g. Neon); check current free limits. **Same metro region as the app** (e.g. both in Frankfurt) — every request makes a few database round trips. Direct (non-pooled) connection string: one replica with a small Npgsql pool doesn't need an external pooler.
-- EF Core migrations are applied at startup. Safe only because there is exactly one replica; v1 moves them into the pipeline.
+- EF Core migrations are applied at startup. Safe only because there is exactly one replica; v1 moves them into the pipeline. A failed attempt is retried with capped exponential backoff (`Database:MigrationRetryDelay` 5 s, doubled per failure up to `Database:MigrationRetryMaxDelay` 60 s), so a database that is still waking up isn't hammered; the first failure is logged with its stack, later ones as one-line warnings. Readiness stays 503 until it succeeds.
 - During a revision switch the old and new replica briefly run side by side, so a migration must stay compatible with the previous revision.
 - Graceful shutdown: `HostOptions.ShutdownTimeout` and the Container Apps termination grace period are both ≥ 65 s, longer than the 60 s overall deadline, so a deploy doesn't cut in-flight requests and leak their reservations.
 - The readiness probe's timeout and failure threshold (or a startup probe) must allow a cold serverless database to wake up; otherwise the replica may never become ready.
