@@ -120,6 +120,11 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
             errors.Add("Weir:Timeouts:OverallSeconds must be greater than Weir:Timeouts:AttemptSeconds.");
         }
 
+        if (options.Timeouts.ConnectSeconds is not (> 0 and <= MaxTimeoutSeconds))
+        {
+            errors.Add($"Weir:Timeouts:ConnectSeconds must be greater than 0 and at most {MaxTimeoutSeconds}.");
+        }
+
         // Polly's own limits: it refuses smaller windows and throughputs.
         var breaker = options.CircuitBreaker;
         if (breaker.FailureRatio is not (> 0 and <= 1))

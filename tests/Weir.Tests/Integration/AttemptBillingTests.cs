@@ -138,6 +138,42 @@ public sealed class AttemptBillingTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Connect_timeout_on_a_real_handler_releases_and_falls_back_long_before_the_attempt_timeout()
+    {
+        // The connect never completes; only SocketsHttpHandler.ConnectTimeout can end it. It keeps its own clock
+        // (no TimeProvider), so the test uses a short real value; the attempt timeout runs on the fixed fake clock and
+        // never fires.
+        var connectCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);
+        var settings = BudgetGateway.Settings();
+        settings["Weir:Providers:primary:BaseUrl"] = "http://127.0.0.1:1/v1";
+        settings["Weir:Timeouts:ConnectSeconds"] = "0.2";
+        await using var gateway = await BudgetGateway.StartAsync(
+            postgres,
+            primary: null,
+            settings: settings,
+            secondary: secondary,
+            configureServices: services => services.AddHttpClient(ProviderClients.ClientName("primary"))
+                .ConfigurePrimaryHttpMessageHandler((handler, _) => ((SocketsHttpHandler)handler).ConnectCallback =
+                    async (_, token) =>
+                    {
+                        using var registration = token.Register(() => connectCancelled.TrySetResult());
+                        await Task.Delay(Timeout.Infinite, token);
+                        throw new InvalidOperationException("Unreachable: the delay only ends by cancellation.");
+                    }));
+
+        using var response = await gateway.PostAsync(RequestBody);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("secondary", Assert.Single(response.Headers.GetValues("x-weir-provider")));
+        Assert.Equal("2", Assert.Single(response.Headers.GetValues("x-weir-attempts")));
+        Assert.True(connectCancelled.Task.IsCompleted);
+        Assert.Single(secondary.Requests);
+        // The primary's reservation was released: only the secondary's reported usage is counted.
+        Assert.Equal((1_600, 0), await gateway.UsageAsync());
+    }
+
+    [Fact]
     public async Task Connection_reset_after_the_body_was_received_on_a_real_handler_settles_the_estimate()
     {
         await using var server = new ResettingServer();

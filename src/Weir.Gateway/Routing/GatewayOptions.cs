@@ -62,8 +62,9 @@ public sealed class CircuitBreakerOptions
 }
 
 /// <summary>
-/// Seconds as fractional numbers, so tests can use small values. Both are measured with the app's
-/// <see cref="TimeProvider"/>.
+/// Seconds as fractional numbers, so tests can use small values. Attempt and overall are measured with the app's
+/// <see cref="TimeProvider"/>; connect is <see cref="System.Net.Http.SocketsHttpHandler.ConnectTimeout"/>, which keeps
+/// its own clock.
 /// </summary>
 public sealed class TimeoutOptions
 {
@@ -73,7 +74,15 @@ public sealed class TimeoutOptions
     /// <summary>All attempts of one request together; when it expires the request ends with a 502.</summary>
     public double OverallSeconds { get; set; } = 60;
 
+    /// <summary>
+    /// Setting up a connection (DNS, TCP, TLS), inside the attempt. The request body isn't sent before the connection
+    /// exists, so a connect that times out is released and falls back (ADR-0003) without using up the whole attempt.
+    /// </summary>
+    public double ConnectSeconds { get; set; } = 5;
+
     public TimeSpan Attempt => TimeSpan.FromSeconds(AttemptSeconds);
+
+    public TimeSpan Connect => TimeSpan.FromSeconds(ConnectSeconds);
 
     public TimeSpan Overall => TimeSpan.FromSeconds(OverallSeconds);
 }

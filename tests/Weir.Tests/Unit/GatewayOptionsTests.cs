@@ -147,9 +147,12 @@ public sealed class GatewayOptionsTests
         attempt.Timeouts.AttemptSeconds = seconds;
         var overall = ValidOptions();
         overall.Timeouts.OverallSeconds = seconds;
+        var connect = ValidOptions();
+        connect.Timeouts.ConnectSeconds = seconds;
 
         AssertFails(attempt, "Weir:Timeouts:AttemptSeconds");
         AssertFails(overall, "Weir:Timeouts:OverallSeconds");
+        AssertFails(connect, "Weir:Timeouts:ConnectSeconds");
     }
 
     [Theory]
@@ -202,6 +205,7 @@ public sealed class GatewayOptionsTests
 
         Assert.Equal(TimeSpan.FromSeconds(30), timeouts.Attempt);
         Assert.Equal(TimeSpan.FromSeconds(60), timeouts.Overall);
+        Assert.Equal(TimeSpan.FromSeconds(5), timeouts.Connect);
     }
 
     [Fact]

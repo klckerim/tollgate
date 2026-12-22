@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.14 · Owner: Kerim · Last updated: 2026-12-23
+Status: Draft v0.15 · Owner: Kerim · Last updated: 2026-12-23
 
 ---
 
@@ -238,7 +238,7 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
     "TenantCache": { "TtlSeconds": 60, "NegativeTtlSeconds": 10, "NegativeSizeLimit": 10000, "LookupTimeoutSeconds": 2 },
     "IpRateLimit": { "PermitsPerMinute": 300 },
     "ForwardedHeaders": { "Enabled": false, "ForwardLimit": 1, "KnownNetworks": [] },
-    "Timeouts": { "AttemptSeconds": 30, "OverallSeconds": 60 },
+    "Timeouts": { "ConnectSeconds": 5, "AttemptSeconds": 30, "OverallSeconds": 60 },
     "Budget": { "TimeoutSeconds": 5 },
     "CircuitBreaker": { "FailureRatio": 0.5, "SamplingSeconds": 30, "MinimumThroughput": 5, "BreakSeconds": 30 }
   }
@@ -277,6 +277,7 @@ Decision per attempt:
 - The Aspire ServiceDefaults template adds a standard resilience handler (which retries) to every `HttpClient`. Weir removes it; provider clients carry only their own pipeline.
 - `BaseUrl` is normalized to end with `/`, and requests use the relative path `chat/completions`, so both `…/openai/v1` and `…/v1beta/openai/` resolve correctly.
 - An overall deadline (default 60 s) covers all attempts. When it expires → 502; an attempt in flight whose body was sent is settled at the estimate, otherwise the reservation is released (§5.4). The deadline cutting an attempt isn't the provider's failure, so it doesn't count toward the breaker. `OverallSeconds` must be greater than `AttemptSeconds` (checked at startup); otherwise the deadline would always cut a hanging attempt first and the breaker would never open for a provider that hangs.
+- A connect timeout (`ConnectSeconds`, default 5 s; `SocketsHttpHandler.ConnectTimeout`) covers DNS, TCP and TLS inside the attempt. The body isn't sent before the connection exists, so a connect that times out is a no-response attempt with nothing sent: release and fall back (ADR-0003), counted by the breaker, `error.type` = `connection_failed`. Without it a stuck connect used up the whole 30 s attempt (seen once against Groq, step 9). A value above `AttemptSeconds` has no effect: the attempt timeout fires first.
 - All timeouts and breaker settings come from configuration; tests use small values.
 - Upstream request headers are an allow-list: `Content-Type: application/json`, `Accept: application/json`, `User-Agent: Weir/<version>`, `Authorization: Bearer <provider key>` (only when the provider has a key), and W3C trace context (`traceparent`, `tracestate`) added by HttpClient instrumentation. The client's `Authorization` header and all other client headers are never forwarded (ADR-0001).
 - Upstream error response bodies are never logged; they can echo request content.

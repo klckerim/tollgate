@@ -40,8 +40,10 @@ public static class ProviderClients
                     client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
                     client.DefaultRequestHeaders.UserAgent.Add(userAgent);
                 })
-                .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+                .ConfigurePrimaryHttpMessageHandler(services => new SocketsHttpHandler
                 {
+                    // A stuck connect fails fast and falls back instead of using up the attempt (SPEC §5.5).
+                    ConnectTimeout = services.GetRequiredService<IOptions<GatewayOptions>>().Value.Timeouts.Connect,
                     AllowAutoRedirect = false,
                     AutomaticDecompression = DecompressionMethods.All,
                     // One handler serves every tenant: a provider's Set-Cookie must not be replayed for others.

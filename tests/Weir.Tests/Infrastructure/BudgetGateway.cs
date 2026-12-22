@@ -47,7 +47,8 @@ public sealed class BudgetGateway(
         FakeProvider? secondary = null,
         TimeProvider? clock = null,
         int? maxPoolSize = null,
-        string[]? aliases = null)
+        string[]? aliases = null,
+        Action<IServiceCollection>? configureServices = null)
     {
         var connectionString = await postgres.CreateMigratedDatabaseAsync(CancellationToken);
         // The test databases are unpooled (PostgresFixture). A burst test pools the gateway's own connections instead,
@@ -71,7 +72,8 @@ public sealed class BudgetGateway(
             // A null primary keeps the real SocketsHttpHandler, for tests against a loopback server.
             primary is null
                 ? new Dictionary<string, FakeProvider> { ["secondary"] = secondary ?? new FakeProvider() }
-                : new Dictionary<string, FakeProvider> { ["primary"] = primary, ["secondary"] = secondary ?? new FakeProvider() });
+                : new Dictionary<string, FakeProvider> { ["primary"] = primary, ["secondary"] = secondary ?? new FakeProvider() },
+            configureServices);
         return new BudgetGateway(
             app, AuthenticationTests.ClientWithKey(app, key), connectionString, tenantId,
             pooledConnectionString: maxPoolSize is null ? null : appConnectionString);
