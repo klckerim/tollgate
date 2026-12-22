@@ -27,6 +27,12 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
             {
                 errors.Add($"Weir:Providers:{provider}:BaseUrl must be an absolute http(s) URL.");
             }
+            else if (uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
+            {
+                // A credential belongs in ApiKey, which goes into a header. HttpClient's logs and spans carry the
+                // request URI, so user info or a `?key=` in BaseUrl would reach the telemetry export.
+                errors.Add($"Weir:Providers:{provider}:BaseUrl must not contain user info, a query or a fragment; put the key in ApiKey.");
+            }
             else if (uri.Scheme == Uri.UriSchemeHttp && !string.IsNullOrEmpty(settings.ApiKey) && !uri.IsLoopback)
             {
                 errors.Add($"Weir:Providers:{provider}:BaseUrl must use https: the provider has an API key.");

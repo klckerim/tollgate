@@ -40,6 +40,18 @@ public sealed class GatewayOptionsTests
     }
 
     [Theory]
+    [InlineData("https://user:secret@provider.example/v1")]
+    [InlineData("https://provider.example/v1?key=secret")]
+    [InlineData("https://provider.example/v1#secret")]
+    public void Provider_base_url_carries_no_credential(string baseUrl)
+    {
+        var options = ValidOptions();
+        options.Providers["primary"].BaseUrl = baseUrl;
+
+        AssertFails(options, "Weir:Providers:primary:BaseUrl");
+    }
+
+    [Theory]
     [InlineData("http://provider.example/v1", "key", false)]
     [InlineData("http://localhost:8080/v1", "key", true)]
     [InlineData("http://127.0.0.1:8080/v1", "key", true)]

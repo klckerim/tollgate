@@ -62,6 +62,17 @@ public sealed class ShippedConfigurationTests
         Assert.Equal(300, Configuration.GetSection(IpRateLimitOptions.SectionName).Get<IpRateLimitOptions>()?.PermitsPerMinute);
     }
 
+    [Theory]
+    [InlineData("Microsoft.AspNetCore")]
+    [InlineData("Microsoft.EntityFrameworkCore")]
+    [InlineData("System.Net.Http.HttpClient")]
+    public void Shipped_configuration_exports_only_warnings_from_chatty_framework_categories(string category)
+    {
+        // Information from these logs every request, probe and SQL statement: no secret (LogExportAuditTests), but it
+        // multiplies the exported log volume, and the free ingestion allowance is the cost limit (SPEC §5.7).
+        Assert.Equal("Warning", Configuration[$"Logging:LogLevel:{category}"]);
+    }
+
     private static IConfigurationRoot LoadConfiguration()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

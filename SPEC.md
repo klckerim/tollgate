@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.13 · Owner: Kerim · Last updated: 2026-12-23
+Status: Draft v0.14 · Owner: Kerim · Last updated: 2026-12-23
 
 ---
 
@@ -245,7 +245,7 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
 }
 ```
 
-- A provider's `BaseUrl` must be absolute `http` or `https`, and **`https` when the provider has an `ApiKey`** (loopback addresses excepted, for local fakes): the key must never travel in clear text. Checked at startup; the app refuses to start otherwise.
+- A provider's `BaseUrl` must be absolute `http` or `https`, and **`https` when the provider has an `ApiKey`** (loopback addresses excepted, for local fakes): the key must never travel in clear text. It must not contain user info, a query or a fragment: a credential belongs in `ApiKey` (a header), while HttpClient's logs and spans carry the request URI. Checked at startup; the app refuses to start otherwise.
 - `MaxResponseBodyBytes` (§5.1) caps how much of an upstream response is buffered, so a misbehaving provider can't exhaust memory.
 - The `mock` provider and the `mock` and `demo-fallback` aliases (MockProvider, §5.8) exist **only in `appsettings.Development.json`**, for local runs. The provider has no key, so `http` is allowed. Production configuration never contains them. `demo-fallback` is `mock` then `primary` / `openai/gpt-oss-20b` (Groq): with MockProvider in `server_error` it shows a real fallback (`x-weir-attempts: 2`, `weir.fallbacks`) locally. The second target is Groq because it answers reliably; `gemini-helium` timed out on half the calls in the first demo. It calls a real provider, so it is for manual demos only, never for tests or k6.
 - `IpRateLimit` and `ForwardedHeaders` are described in §5.3. Production sets `ForwardedHeaders.Enabled = true` and `KnownNetworks` explicitly (§9).
@@ -313,6 +313,7 @@ Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_
   - `weir.pricing.missing` (counter): `weir.provider`, `weir.model`. One per billed attempt on a model without a price (§6).
 - Tag values are only Weir's own: the tenant name, configured aliases, provider keys, model ids, and fixed outcome and reason sets. A client's or provider's text never becomes a tag.
 - Traces: ASP.NET Core (health probes filtered out), HttpClient, and Npgsql through the Aspire integration.
+- Logs are exported over OTLP with formatted messages, scopes and exception details. They must never carry a Weir key or its hash, a provider key, a connection string or password, or prompt/completion text — at any log level. What keeps it so: Weir's log messages take only its own values (provider key names, model ids, status codes, tenant ids, the request path); EF Core's sensitive-data logging stays off, so SQL parameters are logged as `?`; Npgsql's `Include Error Detail` stays off (never set it in a production connection string: `Detail` can quote row values); provider credentials never sit in `BaseUrl` (§5.5). The shipped configuration logs `Microsoft.EntityFrameworkCore` and `System.Net.Http.HttpClient` at `Warning`: their `Information` records (every SQL statement, probe and upstream call) carry no secret but multiply the exported volume. Checked by `LogExportAuditTests` (audit of 2026-12-23).
 - Local: Aspire dashboard. Production: Azure Monitor / Application Insights — watch the free ingestion allowance.
 
 ### 5.8 MockProvider
