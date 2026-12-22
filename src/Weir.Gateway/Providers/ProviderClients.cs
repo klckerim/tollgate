@@ -70,6 +70,7 @@ public static class ProviderClients
         }
 
         builder.Services.AddSingleton<ProviderForwarder>();
+        builder.Services.AddHostedService<ProviderHandlerReport>();
         return builder;
     }
 }

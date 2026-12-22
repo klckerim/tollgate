@@ -20,6 +20,15 @@ namespace Weir.ServiceDefaults;
 /// </remarks>
 public static class ServiceDefaultsExtensions
 {
+    /// <summary>The experimental <c>System.Net</c> activity sources for connection setup (.NET 9+).</summary>
+    public static readonly string[] ConnectionSetupSources =
+    [
+        "Experimental.System.Net.NameResolution",
+        "Experimental.System.Net.Sockets",
+        "Experimental.System.Net.Security",
+        "Experimental.System.Net.Http.Connections",
+    ];
+
     public static TBuilder AddServiceDefaults<TBuilder>(this TBuilder builder)
         where TBuilder : IHostApplicationBuilder
     {
@@ -48,6 +57,14 @@ public static class ServiceDefaultsExtensions
                     // Probes run every few seconds; tracing them only adds noise and ingestion cost.
                     options.Filter = context => !context.Request.Path.StartsWithSegments("/health"))
                 .AddHttpClientInstrumentation());
+
+        if (builder.Environment.IsDevelopment())
+        {
+            // .NET's connection-setup spans (DNS, socket connect, TLS, wait_for_connection / connection_setup), to see
+            // where an upstream call spends its time before the request is sent. Development only: one span per
+            // connection step is too noisy, and the sources are marked experimental.
+            builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddSource(ConnectionSetupSources));
+        }
 
         if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
         {
