@@ -21,7 +21,7 @@ Read these before working:
 - Build: `dotnet build`
 - Test: `dotnet test --solution Weir.slnx` (Docker must be running for Testcontainers). One test: `dotnet test --solution Weir.slnx --filter-method "*.Live_health_check_returns_200"`.
   - Tests run on Microsoft.Testing.Platform (`global.json` → `test.runner`) because xunit.v3 4.x is MTP-based and the .NET 10 SDK no longer runs MTP projects through VSTest; pass `--solution` / `--project`, not a positional path.
-- Full local check: `scripts/verify.sh full` (same as CI): restore, known-vulnerable packages (direct and transitive; any advisory fails), format, build, tests. `scripts/verify.sh fast` = format + build only.
+- Full local check: `scripts/verify.sh full` (same as CI): restore, known-vulnerable packages (direct and transitive; any advisory fails), format, build, tests. `scripts/verify.sh fast` = format + build only. `scripts/verify.sh audit` = restore + vulnerable packages only; the `Vulnerable packages` workflow runs it daily and on demand.
 - Run locally: `dotnet run --project src/Weir.AppHost` (gateway + PostgreSQL + MockProvider, Aspire dashboard). Building the AppHost needs the Aspire CLI bundle in `~/.aspire`; `scripts/verify.sh` installs it on first run (~370 MB).
 - Create a tenant in the local AppHost database (AppHost running; PostgreSQL on `localhost:55432`, password generated once and kept in the AppHost's secrets, which `aspire secret` reads; the AppHost runs as `Production`):
   ```sh
