@@ -1,7 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-22 — Flaky overall-deadline tests fixed with `Microsoft.Extensions.TimeProvider.Testing` (approved, now on the allowed list): the four tests drive the gateway's timers instead of racing a 0.3 s real-time window. Verified with 50 full-suite runs: 50/50 green, 509/509 each, no test failed. CLAUDE.md: no commit while `verify.sh full` is red, even for an unrelated failure; how timer tests drive the clock. Earlier the same day: the OTel export test race (`4f4e4b1`), provider keys under the AppHost confirmed, AppHost stopped, test tenants deactivated. Branch `feat/v0`.
+2026-12-22 — Dependency security: reviewed the user's `3ebcdb1` (YamlDotNet 18.1.2 pin, made with Copilot) and kept it as is; `scripts/verify.sh full` (and so CI) now fails on any known-vulnerable package, direct or transitive. Before that the same day: deterministic overall-deadline tests (`5f44340`), the OTel export test race (`4f4e4b1`), provider keys under the AppHost confirmed. Branch `feat/v0`; PR #4 merged by the user.
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -87,8 +87,13 @@
 ## In progress
 - Nothing. Working tree clean.
 
+- Dependency security (2026-12-22):
+  - `3ebcdb1` (user, with Copilot) pins `YamlDotNet` 18.1.2 as a direct reference in `Weir.AppHost`. It arrives transitively through `Aspire.Hosting` 17.0.2 (every Aspire.Hosting.* package, ≥ 18.1.0) and `KubernetesClient` 19.0.2 (≥ 16.3.0). GHSA-r5w3-c3gf-w53h / CVE-2026-142212 (high, stack exhaustion through recursive node hashing) affects < 18.1.2; 18.1.2 is the fix and the latest version. Checked: before the pin, `Weir.AppHost` resolved 18.1.0 and was flagged.
+  - Kept the direct reference rather than `CentralPackageTransitivePinningEnabled`. Both resolve YamlDotNet 18.1.2, but turning transitive pinning on also changes other versions: in `Weir.AppHost` OpenTelemetry 1.18.0 → 1.22.0 (5 packages) and a new `System.Diagnostics.DiagnosticSource` 11.0.0, because every `PackageVersion` becomes a pin. The direct reference touches only the one project that needs it. On the allowed list in CLAUDE.md as a security pin.
+  - `scripts/verify.sh full` checks vulnerable packages after restore: `dotnet list package --vulnerable --include-transitive --format json` exits 0 even when it finds advisories, so the script fails on any `vulnerabilities` or `problems` entry (fail closed). Checked by removing the pin: the check fails with the GHSA above. NuGetAudit did not flag this transitive advisory at restore (no NU1903), which is why it only showed up in Dependabot.
+
 ## Rules from the user
-- **Merging to `main` is the user's decision only, at the end of step 9.** Keep working on `feat/v0`; don't open or merge PRs into `main` on your own. (PR #2 was merged by the user on 2026-12-21 at `53edb54`; `main` has step 6.1 at most.)
+- **Merging to `main` happens only at the end of a step, by the user's decision** (CLAUDE.md). Keep working on `feat/v0`; don't open or merge PRs into `main` on your own. PR #2 was merged by the user on 2026-12-21 (`53edb54`), PR #4 on 2026-12-22 (`main` has everything up to `0ce5921`, step 8 included).
 
 ## Decided, not yet implemented
 - Process: after each step `scripts/verify.sh full` → commit → push; 3–5 bullets in `.notes/interview-notes.md` (gitignored, never committed). Notes are up to date through step 8.
@@ -128,6 +133,7 @@
 10. Delivery — 10.1 Dockerfile · 10.2 deploy workflow (OIDC), budget alert, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
+- (2026-12-22) The vulnerable-package check runs only when CI runs (push / PR). An advisory published while nobody pushes stays unseen until the next push; a scheduled CI run (e.g. daily) would catch it. Not added: it costs Actions minutes and runs the whole suite.
 The step 8 items below were reviewed and accepted by the user on 2026-12-22; they stay listed as known trade-offs.
 - **Real clock left in the gateway (found 2026-12-22, kept for now):** `BudgetStore` (`Budget/BudgetStore.cs`, the reserve/settle/release statement timeout) and `RequestLogWriter` (`Usage/RequestLogWriter.cs`, the log insert timeout) build `new CancellationTokenSource(options.Value.Timeout)` without `TimeProvider`. Every other gateway timer goes through `TimeProvider`: attempt timeout, overall deadline, breaker (`pipeline.TimeProvider`), tenant lookup timeout and cache expiry, migration retry delay. Keeping these two on the wall clock is arguably right (they guard against a real database hang, and a test with a driven clock would otherwise wait forever on a stuck statement), but it breaks the "TimeProvider for all time" rule. Decide: move them to `TimeProvider`, or list them as an exception in CLAUDE.md next to the rate limiters.
 - (step 8 code review, accepted) An exception thrown inside `ProviderForwarder.SendAsync` (a Weir bug; it catches transport errors itself) records no `weir.upstream.duration` for that attempt.
