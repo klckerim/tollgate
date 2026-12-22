@@ -1,12 +1,15 @@
 using System.Diagnostics;
 using System.Net;
 using Weir.Tests.Infrastructure;
+using ManualClock = Microsoft.Extensions.Time.Testing.FakeTimeProvider;
 
 namespace Weir.Tests.Integration;
 
 /// <summary>
 /// Per-attempt timeout and overall deadline (SPEC §5.5) with the billing rules of ADR-0003: acceptance criteria 12
 /// (timeout), 12b and 15 (timed-out targets). Small timeouts from configuration keep every test under a few seconds.
+/// The overall-deadline tests drive the gateway's timers with a <see cref="ManualClock"/>: each step waits until a
+/// fake provider has the call, then advances time, so no real-time window decides which phase the deadline hits.
 /// </summary>
 public sealed class TimeoutTests(PostgresFixture postgres)
 {
@@ -105,16 +108,21 @@ public sealed class TimeoutTests(PostgresFixture postgres)
     public async Task Overall_deadline_ends_the_request_with_502_and_settles_the_attempt_in_flight_once_sent()
     {
         // The primary times out at 0.4 s (billed); the deadline cuts the secondary at 0.7 s, after its body was sent.
-        var primary = new FakeProvider().Hang();
-        var secondary = new FakeProvider().Hang();
-        await using var gateway = await StartAsync(primary, secondary, attemptSeconds: 0.4, overallSeconds: 0.7);
+        var clock = new ManualClock(BudgetGateway.Now);
+        var (primaryCalled, secondaryCalled) = (Signal(), Signal());
+        var primary = new FakeProvider().Hang(primaryCalled);
+        var secondary = new FakeProvider().Hang(secondaryCalled);
+        await using var gateway = await StartAsync(primary, secondary, attemptSeconds: 0.4, overallSeconds: 0.7, clock);
         var estimate = gateway.Estimate(RequestBody);
 
-        var elapsed = Stopwatch.StartNew();
-        using var response = await gateway.PostAsync();
+        var sending = gateway.PostAsync();
+        await ArrivalAsync(primaryCalled);
+        clock.Advance(TimeSpan.FromSeconds(0.4)); // the primary's attempt timeout
+        await ArrivalAsync(secondaryCalled);
+        clock.Advance(TimeSpan.FromSeconds(0.3)); // the overall deadline; the secondary's own timeout is at 0.8 s
+        using var response = await sending;
 
         await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadGateway, "api_error", "upstream_unavailable");
-        Assert.InRange(elapsed.Elapsed, TimeSpan.FromSeconds(0.7), BudgetGateway.WaitLimit);
         Assert.Equal(1, primary.CancelledCalls);
         Assert.Equal(1, secondary.CancelledCalls);
         Assert.Equal((2 * estimate, 0), await gateway.UsageAsync());
@@ -124,18 +132,26 @@ public sealed class TimeoutTests(PostgresFixture postgres)
         Assert.Equal(2, row.Attempts);
         Assert.True(row.UsageEstimated);
         Assert.Equal(2 * estimate, row.PromptTokens + row.CompletionTokens);
+        Assert.Equal(700, row.LatencyMs); // ended by the deadline, on the clock the test drove
     }
 
     [Fact]
     public async Task Overall_deadline_before_the_body_was_sent_releases_that_attempt()
     {
         // The deadline cuts the secondary before its body went out: only the billed primary counts.
-        var primary = new FakeProvider().Hang();
-        var secondary = new FakeProvider().WithoutReadingBody().Hang();
-        await using var gateway = await StartAsync(primary, secondary, attemptSeconds: 0.4, overallSeconds: 0.7);
+        var clock = new ManualClock(BudgetGateway.Now);
+        var (primaryCalled, secondaryCalled) = (Signal(), Signal());
+        var primary = new FakeProvider().Hang(primaryCalled);
+        var secondary = new FakeProvider().WithoutReadingBody().Hang(secondaryCalled);
+        await using var gateway = await StartAsync(primary, secondary, attemptSeconds: 0.4, overallSeconds: 0.7, clock);
         var estimate = gateway.Estimate(RequestBody);
 
-        using var response = await gateway.PostAsync();
+        var sending = gateway.PostAsync();
+        await ArrivalAsync(primaryCalled);
+        clock.Advance(TimeSpan.FromSeconds(0.4)); // the primary's attempt timeout
+        await ArrivalAsync(secondaryCalled);
+        clock.Advance(TimeSpan.FromSeconds(0.3)); // the overall deadline
+        using var response = await sending;
 
         await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadGateway, "api_error", "upstream_unavailable");
         Assert.Equal(1, secondary.CancelledCalls);
@@ -149,14 +165,15 @@ public sealed class TimeoutTests(PostgresFixture postgres)
     public async Task Overall_deadline_that_expires_between_attempts_stops_before_the_next_target()
     {
         // The billed primary's settle waits for a row lock until the deadline has passed; then no target is left to try.
-        var called = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clock = new ManualClock(BudgetGateway.Now);
+        var called = Signal();
         var primary = new FakeProvider().Hang(called);
         var secondary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);
-        await using var gateway = await StartAsync(primary, secondary, attemptSeconds: 0.3, overallSeconds: 0.6);
+        await using var gateway = await StartAsync(primary, secondary, attemptSeconds: 0.3, overallSeconds: 0.6, clock);
         var estimate = gateway.Estimate(RequestBody);
 
         var sending = gateway.PostAsync();
-        await called.Task.WaitAsync(BudgetGateway.WaitLimit, CancellationToken);
+        await ArrivalAsync(called);
         await using var holder = await gateway.OpenConnectionAsync();
         await using var transaction = await holder.BeginTransactionAsync(CancellationToken);
         await using (var lockRow = new Npgsql.NpgsqlCommand(
@@ -166,8 +183,9 @@ public sealed class TimeoutTests(PostgresFixture postgres)
             await lockRow.ExecuteScalarAsync(CancellationToken);
         }
 
+        clock.Advance(TimeSpan.FromSeconds(0.3)); // the primary's attempt timeout, while the row is locked
         await gateway.WaitUntilAStatementWaitsForALockAsync(); // the settle of the timed-out primary
-        await Task.Delay(TimeSpan.FromSeconds(0.6), CancellationToken); // past the deadline for sure
+        clock.Advance(TimeSpan.FromSeconds(0.3)); // the overall deadline passes while the settle waits
         await transaction.RollbackAsync(CancellationToken);
         using var response = await sending;
 
@@ -211,12 +229,22 @@ public sealed class TimeoutTests(PostgresFixture postgres)
 
     private static string Header(HttpResponseMessage response, string name) => Assert.Single(response.Headers.GetValues(name));
 
+    private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Waits (on the real clock, as a safety net only) until a fake provider has the call.</summary>
+    private static Task ArrivalAsync(TaskCompletionSource called) =>
+        called.Task.WaitAsync(BudgetGateway.WaitLimit, CancellationToken);
+
     private Task<BudgetGateway> StartAsync(
-        FakeProvider primary, FakeProvider secondary, double attemptSeconds, double overallSeconds = 5)
+        FakeProvider primary,
+        FakeProvider secondary,
+        double attemptSeconds,
+        double overallSeconds = 5,
+        TimeProvider? clock = null)
     {
         var settings = BudgetGateway.Settings();
         settings["Weir:Timeouts:AttemptSeconds"] = attemptSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
         settings["Weir:Timeouts:OverallSeconds"] = overallSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        return BudgetGateway.StartAsync(postgres, primary, settings: settings, secondary: secondary);
+        return BudgetGateway.StartAsync(postgres, primary, settings: settings, secondary: secondary, clock: clock);
     }
 }

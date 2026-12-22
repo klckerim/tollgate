@@ -1,6 +1,7 @@
 using System.Net;
 using Weir.Gateway.Usage;
 using Weir.Tests.Infrastructure;
+using ManualClock = Microsoft.Extensions.Time.Testing.FakeTimeProvider;
 
 namespace Weir.Tests.Integration;
 
@@ -157,22 +158,33 @@ public sealed class UsageMetricsTests(PostgresFixture postgres) : IDisposable
     public async Task Attempt_cut_off_by_the_overall_deadline_is_billed_and_marked_cancelled()
     {
         // The primary times out at 0.4 s (billed, fallback); the deadline at 0.7 s cuts the secondary off mid-call.
-        var primary = new FakeProvider().Hang();
-        var secondary = new FakeProvider().Hang();
+        // The test drives the gateway's timers (TimeoutTests explains why).
+        var clock = new ManualClock(BudgetGateway.Now);
+        var primaryCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondaryCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var primary = new FakeProvider().Hang(primaryCalled);
+        var secondary = new FakeProvider().Hang(secondaryCalled);
         var settings = BudgetGateway.Settings();
         settings["Weir:Timeouts:AttemptSeconds"] = "0.4";
         settings["Weir:Timeouts:OverallSeconds"] = "0.7";
-        await using var gateway = await BudgetGateway.StartAsync(postgres, primary, settings: settings, secondary: secondary);
+        await using var gateway = await BudgetGateway.StartAsync(
+            postgres, primary, settings: settings, secondary: secondary, clock: clock);
         var estimate = gateway.EstimateParts(BudgetGateway.RequestBody);
         var (tokens, _, fallbacks, duration, _) = Record(gateway);
 
-        using var response = await gateway.PostAsync();
+        var sending = gateway.PostAsync();
+        await primaryCalled.Task.WaitAsync(BudgetGateway.WaitLimit, TestContext.Current.CancellationToken);
+        clock.Advance(TimeSpan.FromSeconds(0.4)); // the primary's attempt timeout
+        await secondaryCalled.Task.WaitAsync(BudgetGateway.WaitLimit, TestContext.Current.CancellationToken);
+        clock.Advance(TimeSpan.FromSeconds(0.3)); // the overall deadline; the secondary's own timeout is at 0.8 s
+        using var response = await sending;
 
         await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadGateway, "api_error", "upstream_unavailable");
         List<(string, double)> atEstimate = [("input", estimate.PromptTokens), ("output", estimate.CompletionTokens)];
         Assert.Equal(atEstimate, TokensOf(tokens, "primary"));
         Assert.Equal(atEstimate, TokensOf(tokens, "secondary"));
         Assert.Equal(["timeout", "cancelled"], duration.Measurements.Select(m => m.Tag("error.type")));
+        Assert.Equal([0.4, 0.3], duration.Measurements.Select(m => m.Value)); // durations on the driven clock
         Assert.Equal("timeout", Assert.Single(fallbacks.Measurements).Tag("weir.fallback.reason"));
     }
 
