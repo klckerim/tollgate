@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.8 · Owner: Kerim · Last updated: 2026-12-22
+Status: Draft v0.10 · Owner: Kerim · Last updated: 2026-12-22
 
 ---
 
@@ -132,12 +132,12 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 - A tenant lookup on a cache miss has its own timeout, `TenantCache.LookupTimeoutSeconds` (default 2 s). When it expires → `503 service_unavailable`. A slow database must not hold connections and threads open for every request with an uncached key; failing closed after a short wait bounds that cost.
 
 ### 5.3 Rate limiting
-Middleware order on `/v1/*` (chat completions and models): forwarded headers → **per-IP limiter** → authentication → **per-tenant limiter**. Health endpoints are not limited (probes).
+Middleware order on `/v1/*` (chat completions and models): forwarded headers → **per-IP limiter** → authentication → **per-tenant limiter**. Health endpoints are not limited (probes). API keys are looked up **only on `/v1/*`**: a key sent to any other path (a health probe, an unknown path) is ignored, so every key lookup has passed the per-IP limiter first.
 
 **Per tenant**
 - ASP.NET Core rate limiter: token bucket partitioned by tenant id, sized from `rpm_limit`.
 - A limiter partition keeps the `rpm_limit` it was created with; a changed limit applies after a restart, or once the tenant has been idle long enough for its partition to be dropped.
-- Bucket shape (both limiters): capacity = the per-minute limit, one token back every `60 s / limit`. The average is exactly the limit per minute, a burst up to the limit is allowed, and `Retry-After` is the time until the next token (at least 1 s).
+- Bucket shape (both limiters): capacity = the per-minute limit, one token back every `60 s / limit` (above 600 a minute, several tokens per refill so the refill period stays ≥ 100 ms: a sub-millisecond timer period would refill once and then never). The average is exactly the limit per minute, a burst up to the limit is allowed, and `Retry-After` is the time until the next refill (at least 1 s).
 
 **Per IP, before authentication**
 - Why: without it, a flood of distinct, well-formed random keys costs one database lookup each (the negative cache only helps for repeated keys, §5.2).
@@ -150,6 +150,7 @@ Middleware order on `/v1/*` (chat completions and models): forwarded headers →
 - When `true`, ASP.NET Core's forwarded-headers middleware runs first in the pipeline and processes only `X-Forwarded-For` and `X-Forwarded-Proto`, with these settings, all from configuration:
   - `ForwardLimit` = 1: only the rightmost `X-Forwarded-For` entry — the one the trusted proxy appended — is used. Entries a client put to the left of it are ignored, so a client can't choose its own partition.
   - `KnownNetworks`: CIDR ranges of trusted proxies. The headers are applied only when the immediate peer is inside one of them; otherwise they are ignored and the peer address is used. **Startup fails if `Enabled` is `true` and `KnownNetworks` is empty** — trusting a proxy must be written down, never implied by a default.
+  - **Startup fails if `KnownNetworks` contains a `/0` range (`0.0.0.0/0`, `::/0`) and `ForwardLimit` > 1.** The middleware walks `X-Forwarded-For` from the right and keeps going only while each hop is inside `KnownNetworks`; with a `/0` range every hop is "trusted", so a limit of 2 or more takes an entry the client wrote itself and the client picks its own partition. With a narrower range a larger limit stays safe (a client-written hop outside the range stops the walk), so it remains configurable there for multi-proxy setups.
 - Azure Container Apps (§9): the container is reachable only through the environment's ingress, and in a Consumption environment without a custom VNet the ingress's source range isn't a documented fixed range. Production therefore sets `KnownNetworks` to `["0.0.0.0/0", "::/0"]` explicitly: the trust boundary is the network path (only the ingress can reach the container), not the peer address. With a custom VNet, use the environment's infrastructure subnet instead. This is only safe while (a) the app has no other way in, (b) `ForwardLimit` stays 1, and (c) the ingress appends the real client address to `X-Forwarded-For` rather than passing a client's value through — checked at deploy (§9).
 - Never enable forwarded headers where clients can reach the app directly: any client could then pick its own IP and bypass the limit.
 
@@ -295,15 +296,23 @@ Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_
 
 ### 5.7 Observability
 - OpenTelemetry traces (ASP.NET Core, HttpClient, Npgsql), metrics and logs via Aspire ServiceDefaults.
-- Custom metrics, meter `Weir`:
-  - `weir.requests` (counter: tenant, alias, outcome)
-  - `weir.tokens` (counter: tenant, provider, model, type = input | output)
-  - `weir.cost.usd` (counter: tenant, provider, model)
-  - `weir.fallbacks` (counter: alias, from_provider, reason)
-  - `weir.upstream.duration` (histogram: provider, model)
-  - `weir.settle.failures` (counter)
-- `weir.requests` also counts requests that get no log row (401, `rate_limited`).
-- Where they fit, follow the OpenTelemetry GenAI semantic conventions (e.g. `gen_ai.client.token.usage`). Check their current status before naming metrics.
+- Custom metrics, meter `Weir`. The names are Weir's own, not the GenAI conventions, which are still in Development (ADR-0004). The gateway adds the meter to OpenTelemetry itself, so ServiceDefaults stays generic.
+  - `weir.requests` (counter): `weir.tenant`, `weir.alias`, `weir.outcome`.
+    - Every `/v1/*` request is counted exactly once, including those without a log row (401, `rate_limited`, `/v1/models`). Health probes are not counted.
+    - The outcome is the chat completion's log `error_code` (or `ok`), or the code of the OpenAI error Weir answered with. The per-IP limiter counts as `ip_rate_limited`.
+    - Otherwise the outcome comes from the status: `not_found`, `method_not_allowed`, `client_error` or `internal_error`. A client that left before any outcome was named (for example while its body was read) is `client_disconnected`.
+    - `weir.tenant` (the tenant's name) is absent before authentication. `weir.alias` is absent where there is none.
+  - `weir.tokens` (counter): `weir.tenant`, `weir.provider`, `weir.model`, `weir.token.type` = input | output.
+    - Counted per billed attempt, under the provider and model that billed it: reported usage, or the estimate where the provider may have billed (ADR-0003).
+  - `weir.cost.usd` (counter, USD): `weir.tenant`, `weir.provider`, `weir.model`. Per billed attempt at the configured prices; unpriced models are left out.
+  - `weir.fallbacks` (counter): `weir.alias`, `weir.from_provider`, `weir.fallback.reason` ∈ {`rate_limited`, `server_error`, `client_error`, `redirect`, `timeout`, `connection_failed`, `circuit_open`}. Skipping an open circuit counts. A fallback is counted only once the next target is really tried: a request that ends between targets (client gone, deadline, budget refused) counts none.
+  - `weir.upstream.duration` (histogram, s): `weir.provider`, `weir.model`, plus `error.type` on failed attempts. Its values are the status code when it is 100–599 (otherwise `unknown`), or `timeout`, `connection_failed`, `cancelled` or `invalid_response`.
+    - Recorded per attempt made; skipped targets are not attempts.
+    - Buckets follow the GenAI conventions' recommendation, up to 60 s.
+  - `weir.settle.failures` (counter).
+  - `weir.pricing.missing` (counter): `weir.provider`, `weir.model`. One per billed attempt on a model without a price (§6).
+- Tag values are only Weir's own: the tenant name, configured aliases, provider keys, model ids, and fixed outcome and reason sets. A client's or provider's text never becomes a tag.
+- Traces: ASP.NET Core (health probes filtered out), HttpClient, and Npgsql through the Aspire integration.
 - Local: Aspire dashboard. Production: Azure Monitor / Application Insights — watch the free ingestion allowance.
 
 ### 5.8 MockProvider
@@ -348,7 +357,7 @@ Integration tests: WebApplicationFactory + Testcontainers PostgreSQL + in-proces
 
 **Rate limiting**
 16. RPM exceeded → 429 `rate_limited` with `Retry-After` and the OpenAI error body; no `request_log` row.
-16b. **Per-IP limit:** requests from one client IP beyond `IpRateLimit.PermitsPerMinute` → 429 `rate_limited` with `Retry-After`, without a tenant lookup (an unknown key gets 429, not 401, and the database is not queried). With forwarded headers disabled, `X-Forwarded-For` is ignored. With them enabled and the peer in `KnownNetworks`, varying the client-supplied entries to the left of the proxy's `X-Forwarded-For` entry doesn't change the partition; with the peer outside `KnownNetworks`, the header is ignored. `Enabled = true` with empty `KnownNetworks` fails at startup.
+16b. **Per-IP limit:** requests from one client IP beyond `IpRateLimit.PermitsPerMinute` → 429 `rate_limited` with `Retry-After`, without a tenant lookup (an unknown key gets 429, not 401, and the database is not queried). With forwarded headers disabled, `X-Forwarded-For` is ignored. With them enabled and the peer in `KnownNetworks`, varying the client-supplied entries to the left of the proxy's `X-Forwarded-For` entry doesn't change the partition; with the peer outside `KnownNetworks`, the header is ignored. `Enabled = true` with empty `KnownNetworks` fails at startup, and so does a `/0` range in `KnownNetworks` with `ForwardLimit` > 1.
 
 **Delivery**
 17. CI (GitHub Actions) runs format check, build and all tests on every push and PR.
@@ -391,7 +400,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 - Graceful shutdown: `HostOptions.ShutdownTimeout` and the Container Apps termination grace period are both ≥ 65 s, longer than the 60 s overall deadline, so a deploy doesn't cut in-flight requests and leak their reservations.
 - The readiness probe's timeout and failure threshold (or a startup probe) must allow a cold serverless database to wake up; otherwise the replica may never become ready.
 - Cold starts (scale-to-zero app + serverless Postgres) are accepted in v0 and documented.
-- Forwarded headers (§5.3): production sets `Weir__ForwardedHeaders__Enabled=true` and `KnownNetworks` explicitly. After the first deploy, check that the ingress appends the real client address: send more than `IpRateLimit.PermitsPerMinute` requests with a different fake `X-Forwarded-For` value each time — they must hit 429. If they don't, the ingress passes client values through and forwarded headers must be turned off until that is solved.
+- Forwarded headers (§5.3): production sets `Weir__ForwardedHeaders__Enabled=true` and `KnownNetworks` explicitly, as indexed environment variables (`Weir__ForwardedHeaders__KnownNetworks__0=0.0.0.0/0`, `__1=::/0`; an unindexed value binds to nothing and startup fails). `ASPNETCORE_FORWARDEDHEADERS_ENABLED` must not be set: it makes the framework trust every peer. Leaving Weir's forwarded headers off behind the ingress isn't a bypass but puts every client in the ingress's partition, a global 429 at `PermitsPerMinute`. After the first deploy, check that the ingress appends the real client address: send more than `IpRateLimit.PermitsPerMinute` requests with a different fake `X-Forwarded-For` value each time — they must hit 429. If they don't, the ingress passes client values through and forwarded headers must be turned off until that is solved.
 - Azure budget alert at $1 is part of the deploy step, not an afterthought.
 
 ## 10. Suggested build order (each step ends green and committed)
@@ -443,7 +452,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 - **Revocation delay.** A deactivated key works for up to 60 s (tenant cache).
 - **Rate-limit changes need a restart.** A limiter partition keeps the `rpm_limit` it was created with, until a restart or until the tenant has been idle long enough for the partition to be dropped.
 - **Unauthenticated traffic.** A per-IP limit runs before authentication (§5.3), so one client can cost at most `IpRateLimit.PermitsPerMinute` key lookups a minute. A flood spread across many IPs (a botnet) still costs one database lookup per distinct key beyond the negative cache, which is size-limited on purpose (an unbounded negative cache is a memory DoS vector); the tenant lookup timeout (§5.2) bounds how long each one waits.
-- **Shared IPs share a bucket.** Clients behind one NAT or egress IP share the per-IP limit, and IPv6 clients are grouped per `/64`. The default is set well above a single tenant's RPM for that reason.
+- **Shared IPs share a bucket.** Clients behind one NAT or egress IP share the per-IP limit, and IPv6 clients are grouped per `/64`. The default is set well above a single tenant's RPM for that reason. Conversely, a client holding a larger IPv6 allocation (a `/48` or `/56`, common for ISP and cloud customers) can rotate across many `/64` partitions; v0 accepts this (it still pays a database lookup only for keys beyond the negative cache).
 - **Client IP depends on the ingress.** In production the client IP comes from `X-Forwarded-For` behind a proxy trusted by configuration (§5.3). If the app ever becomes reachable other than through that proxy, or the proxy stops appending the client address, clients can spoof their IP and bypass the per-IP limit.
 - **Log growth.** `request_log` has no retention job yet; watch the free database storage limit.
 - **Cold starts** from scale-to-zero on both the app and the database.

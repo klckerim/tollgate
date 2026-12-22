@@ -1,7 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-21/22 — CI for `c9c8689` confirmed green (run 50891124790, 323/323). Step 6 finished: 6.1 `53edb54`, harness refactor `c4ca559`, 6.2 `4c9390a`, 6.3 `25f2263`, 6.4 `4247932`, review fixes `dc8febe`, user's review decisions `59788b5` (SPEC v0.7). 441/441 green. **ADR-0003 is implemented and proven by tests; step 6 is closed.** Branch `feat/v0`, pushed. Stopped here on purpose: step 7 starts in a new session.
+2026-12-22 — Step 8 closed out. Flaky CI test fixed (`TelemetryExportTests`, "Collection was modified"): meters and activity sources are process-wide, so the in-memory exporters also received spans from tests running in parallel, on their threads, even after `ForceFlush` (a probe in the full suite saw 181 → 1395 spans in the 1.5 s after the flush). The exporters now write into a locked collection and the test asserts on a snapshot taken after `ForceFlush`. Verified with 50 full-suite runs (the race needs the parallel tests, so isolated runs prove nothing: 30/30 passed even before the fix): the export test passed 50/50, no "Collection was modified". Two of the 50 runs failed on *other* flaky tests (see Open questions: deadline tests). User-secrets under the AppHost: they **are** read (see Done, step 8). Aspire dashboard checked by the user: Weir metrics and the ASP.NET Core → PostgreSQL trace chain are visible. AppHost stopped; tenants `metrics-check-1797893181` and `secrets-check` deactivated. Branch `feat/v0`.
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -70,6 +70,19 @@
 - Pass-through rule until step 6: 2xx and 4xx except 401/403/404/408/429 go to the client unchanged; everything else → 502 `upstream_unavailable`. Step 6 replaces this with the fallback decision table.
 - Tests: the validation tests also need fake providers once forwarding exists (otherwise a real DNS lookup to `primary.test`). Test provider URLs are `https://` because a provider with a key must use https.
 
+- Step 7 — rate limiting (AC 16, 16b):
+  - 7.1 `90ec032` `RateLimiting/` feature folder; own middleware after authorization with a `PartitionedRateLimiter` per tenant id, sized from `rpm_limit`; 429 `rate_limited` + `Retry-After`, no log row. SPEC v0.8 (bucket shape; idle partitions are dropped). CLAUDE.md: BCL limiters are an exception to the TimeProvider rule.
+  - 7.2 `65aab15` per-IP token bucket on `/v1/*` before authentication (IPv4 per address, mapped → IPv4, IPv6 per /64, no address → one partition); forwarded headers off by default, `KnownIPNetworks` only, loopback defaults cleared, startup fails on empty/invalid `KnownNetworks`. Tests set the peer through a test-only startup filter; the test factory raises `PermitsPerMinute` to 1,000,000 by default.
+  - Review fixes `f168911`: keys are looked up only on `/v1/*` (security MEDIUM: a key on any other path cost an unlimited DB lookup); refill period kept ≥ 100 ms (a sub-ms timer period never refilled above 60,000/min); IPv6 + IPv4-mapped proxy tests; SPEC §9/§12 notes.
+  - User decision (2026-12-22, from the step 7 security review): startup fails when `KnownNetworks` contains a `/0` range and `ForwardLimit` > 1 (SPEC v0.9, §5.3, AC 16b).
+
+- Step 8 — observability (SPEC §5.7):
+  - 8.1a `7d11f51` one middleware counts every `/v1/*` request once in `weir.requests` (tenant name, alias, outcome); the outcome is the OpenAI error code Weir wrote or the chat completion's log `error_code`; the per-IP limiter counts as `ip_rate_limited`. Tests: `CounterRecorder` → `MetricRecorder` (keeps tags).
+  - 8.1b `c354b0c` `weir.tokens` / `weir.cost.usd` per billed attempt under the provider that billed it, `weir.fallbacks` with a fixed reason set, `weir.upstream.duration` with `error.type` and semconv buckets, `weir.pricing.missing`.
+  - 8.2 `6e5cbcb` the gateway adds its meter to OpenTelemetry (it was never exported, `weir.settle.failures` included); in-memory exporter test (new test package `OpenTelemetry.Exporter.InMemory`). ADR-0004: `weir.*` names, GenAI semconv is Development (v0.1.0 renamed its metrics). SPEC v0.10.
+  - Review fixes `9142200`: fallbacks counted only when the next target is tried; `client_disconnected` when the client leaves before any outcome; `error.type` limited to 100–599; spans checked for keys/hashes/bearer headers.
+  - Flaky export test fixed: `LockedCollection<T>` for the in-memory exporters, assertions on a snapshot after `ForceFlush` (root cause above; no retry, no skip). CLAUDE.md: "Flaky tests are bugs: fix the root cause, never retry or skip."
+  - Provider keys under the AppHost (step 8 assumed they were missing, wrongly): the AppHost starts the gateway with its `http` launch profile (`ASPNETCORE_ENVIRONMENT=Development`), so the gateway's user-secrets are loaded. Checked without spending tokens: a request with `temperature: 5` through the AppHost gateway got Groq's 400 "must be at most 2" on attempt 1, while the same body sent to Groq without a key gets 401 "Invalid API Key". Only `primary` was exercised; `secondary` is read the same way. No code change; CLAUDE.md notes it.
 ## In progress
 - Nothing. Working tree clean.
 
@@ -77,11 +90,12 @@
 - **Merging to `main` is the user's decision only, at the end of step 9.** Keep working on `feat/v0`; don't open or merge PRs into `main` on your own. (PR #2 was merged by the user on 2026-12-21 at `53edb54`; `main` has step 6.1 at most.)
 
 ## Decided, not yet implemented
-- Process: after each step `scripts/verify.sh full` → commit → push; 3–5 bullets in `.notes/interview-notes.md` (gitignored, never committed). Notes are up to date through 6.4.
+- Process: after each step `scripts/verify.sh full` → commit → push; 3–5 bullets in `.notes/interview-notes.md` (gitignored, never committed). Notes are up to date through step 8.
 
 ## Decisions (ADRs)
 - [ADR-0001](docs/adr/0001-upstream-forwarding-with-httpclient.md) — upstream forwarding with named `HttpClient`s, not YARP (Accepted).
 - [ADR-0002](docs/adr/0002-budget-enforcement-in-postgresql.md) — daily budget as one conditional upsert; settle/release + log in one statement; reserve not cancellable once sent; client gone after reserve → release, no upstream (Accepted).
+- [ADR-0004](docs/adr/0004-metric-names-and-genai-conventions.md) — `weir.*` metric names; GenAI semconv only for the stable `error.type` and duration buckets, with a mapping table (Accepted).
 - [ADR-0003](docs/adr/0003-settle-when-the-provider-may-have-billed.md) — settle at the estimate whenever the provider may have billed; release only when billing is impossible; re-reserve before a fallback (Accepted). Implemented in step 6.
 
 ## Findings for step 6 (from the 4.4 smoke test) — addressed in step 6
@@ -96,7 +110,8 @@
 - Closed in 6.2: headers are read first and the body read is capped by Weir, so an oversized 2xx is `upstream_invalid_response`.
 
 ## Next step
-- **Step 7.1 (not started):** per-tenant token bucket (AC 16), then 7.2 per-IP limiter before authentication + forwarded headers (AC 16b). Deploy (step 10) is now unblocked by step 6 but still comes after 7–9 per the build order.
+- **Prerequisite for step 10 (approved, 2026-12-22): audit the OTLP log export** before any deploy (Application Insights ingestion). From the step 8 security review (LOW): `IncludeScopes` / `IncludeFormattedMessage` are on and the error handler logs exception objects, so an Npgsql/EF exception message could reach OTLP logs. Step 10 does not start until this audit is done.
+- **Step 9.1 (not started):** MockProvider app + control endpoint (SPEC §5.8), then 9.2 AppHost wiring and the k6 overhead measurement. With MockProvider in the AppHost, re-check fallback metrics (`weir.fallbacks`, `weir.upstream.duration`) in the Aspire dashboard against real traffic.
 - Before deploy, consider a manual smoke test of fallback against the real providers (flash-lite's flakiness is exactly the case step 6 handles).
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
@@ -112,6 +127,12 @@
 10. Delivery — 10.1 Dockerfile · 10.2 deploy workflow (OIDC), budget alert, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
+The step 8 items below were reviewed and accepted by the user on 2026-12-22; they stay listed as known trade-offs.
+- **Flaky (found 2026-12-22, not fixed yet, needs a decision):** the overall-deadline tests rely on a 0.3 s real-time window: `TimeoutTests` (lines 110, 135, 155: attempt 0.4 s / overall 0.7 s, and 0.3 / 0.6) and `UsageMetricsTests.Attempt_cut_off_by_the_overall_deadline_is_billed_and_marked_cancelled` (0.4 / 0.7). Between the primary's timeout and the deadline, the gateway re-reserves (ADR-0003) and calls the secondary; under full-suite load that can take longer than 0.3 s, so the secondary is never called (`CancelledCalls` 0, no secondary tokens). 2 of 50 local full-suite runs failed this way (`Overall_deadline_before_the_body_was_sent_releases_that_attempt`, `Attempt_cut_off_by_the_overall_deadline_is_billed_and_marked_cancelled`). The gateway's timers already go through `TimeProvider`, but the hand-written `FakeTimeProvider` has no timers, so these tests run on the real clock. Options: (a) timer support in `FakeTimeProvider` and drive these tests by advancing time once the fake reports the call (deterministic; touches every test that shares `BudgetGateway`'s clock); (b) keep real time but make the primary fail fast with a billed outcome and widen the deadline (simpler, still timing-based, margins of ~1 s instead of 0.3 s). Recommendation: (a), as its own step before 9.1.
+- (step 8 code review, accepted) An exception thrown inside `ProviderForwarder.SendAsync` (a Weir bug; it catches transport errors itself) records no `weir.upstream.duration` for that attempt.
+- (step 8) `weir.tenant` is the tenant's name; revisit if tenants become many (cardinality / ingestion cost).
+- (code review nit, step 7) A future anonymous `/v1` route would skip the tenant limiter silently (it needs an `AuthenticatedTenant`); today the fallback policy makes every route authenticated.
+- Step 10 (deploy), from step 7: forwarded-headers env vars must be indexed (`…KnownNetworks__0`); `ASPNETCORE_FORWARDEDHEADERS_ENABLED` must not be set (SPEC §9).
 - (security, LOW, from the step 6 review) Up to `MaxResponseBodyBytes` (16 MiB) ×2–3 transient memory per in-flight request and no cap on concurrent upstream calls until step 7; consider `MaxConnectionsPerServer` or a smaller default.
 - **From the 5.3 security review, still open:** (c) LOW: no per-tenant concurrency/RPM limit until step 7, and every rejection costs a JSON parse + a log insert. Also not counted by the estimator: legacy `functions` (only `tools`, `response_format` and non-text parts were decided). (a) and (b) were decided → ADR-0003 and the estimator rule.
 - **5.3 trade-off (from code review, kept):** when the DB is down, the 503 still tries its plain log insert, so it can take reserve timeout + log timeout (~10 s). SPEC §5.6 asks for the insert; revisit if it matters.

@@ -84,7 +84,7 @@ public sealed class RateLimitTests(PostgresFixture postgres)
         var key = await TestTenants.CreateAsync(connectionString, "demo", ["fast"], CancellationToken, rpmLimit: 1);
         await using var app = new WeirAppFactory(connectionString, TestSettings.Gateway());
         using var waitForReady = await app.CreateReadyClientAsync(CancellationToken);
-        // The key authenticates the probe too, so only the path keeps it out of the tenant's bucket.
+        // A probe that carries a key must not spend the tenant's requests.
         using var client = AuthenticationTests.ClientWithKey(app, key);
 
         for (var i = 0; i < 5; i++)

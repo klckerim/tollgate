@@ -91,7 +91,7 @@ public sealed class AttemptBillingTests(PostgresFixture postgres)
             await gateway.ExecuteAsync("UPDATE daily_usage SET reserved_tokens = 0");
             throw new HttpRequestException("connection reset");
         });
-        using var settleFailures = new CounterRecorder(gateway.Services, WeirMetrics.MeterName, "weir.settle.failures");
+        using var settleFailures = new MetricRecorder(gateway.Services, WeirMetrics.MeterName, "weir.settle.failures");
 
         using var response = await gateway.PostAsync();
 

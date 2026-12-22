@@ -25,6 +25,13 @@ public sealed partial class ApiKeyAuthenticationHandler(
 
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
+        // Only /v1 is behind the per-IP limiter. A key sent anywhere else (a health probe, an unknown path) is ignored,
+        // so it can't buy an unlimited database lookup.
+        if (!V1Endpoints.IsV1Path(Request.Path))
+        {
+            return AuthenticateResult.NoResult();
+        }
+
         if (!TryGetBearerToken(Request.Headers.Authorization.ToString(), out var key))
         {
             return AuthenticateResult.NoResult();

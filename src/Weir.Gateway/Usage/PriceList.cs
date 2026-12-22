@@ -13,6 +13,14 @@ public sealed class PriceList(IOptions<GatewayOptions> options)
     private readonly FrozenDictionary<(string Provider, string Model), ModelPrice> _prices = options.Value.Pricing
         .ToFrozenDictionary(price => (price.Provider.ToUpperInvariant(), price.Model));
 
+    /// <summary>Whether <c>Weir:Pricing</c> has a price for the target; without one, a call is counted in
+    /// <c>weir.pricing.missing</c> (SPEC §6).</summary>
+    public bool HasPrice(RouteTarget target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        return _prices.ContainsKey((target.Provider.ToUpperInvariant(), target.Model));
+    }
+
     /// <summary>
     /// input × <c>InputPer1M</c> + output × <c>OutputPer1M</c>, divided by a million. Null when the target has no price,
     /// or the product doesn't fit a decimal (a provider can report any usage; that must not fail the request).
