@@ -1,7 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-22 — Step 9 done: MockProvider (`b7860d3`) and AppHost wiring + k6 overhead measurement (`7a827ad`). `verify.sh full` green, 533/533. Code and security reviews ran on both sub-steps; all their findings were fixed or are listed below. Branch `feat/v0`, pushed; `main` has everything up to `0ce5921` (PR #4). Step 9 is ready for the user's merge decision.
+2026-12-22 (2) — Follow-ups before step 10. Development-only `demo-fallback` alias (`f42f158`, SPEC v0.11) with a live fallback demo; k6 re-measured with a Release gateway (`9b6de43`); MockProvider hardening deferred to v1 (user decision); PR #5 `feat/v0` → `main` opened. `verify.sh full` green, 533/533. The user merges PR #5.
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -96,6 +96,9 @@
   - `load/overhead.js` + `load/run-overhead.sh`: user decision, pinned `grafana/k6:2.4.0` image, `--add-host host-gateway`.
   - Measured p95 overhead: **3.84 ms @ 50 req/s, 2.48 ms @ 200 req/s** (SPEC §6: < 30 ms). Every request returned 200 and no iterations were dropped. Results and caveats are in `load/README.md`.
   - Smoke check under the AppHost: `mock` → 200 with `X-Weir-*` headers; `rate_limited` / `server_error` → 502 `upstream_unavailable`; `slow` → 200 after 5 s; `hang` → 502 after the 30 s attempt timeout.
+- Step 9 follow-ups (2026-12-22, user's requests):
+  - `f42f158` — `demo-fallback` alias in `appsettings.Development.json`: `mock` → `secondary` / `gemini-helium` (helium, not flash-lite, because flash-lite was the flakier one in the 4.4 smoke test). SPEC v0.11 §5.2: Development only, manual demos only, never tests or k6. Live run under the AppHost with MockProvider in `server_error`: 200, `x-weir-provider: secondary`, `x-weir-model: gemini-helium`, `x-weir-attempts: 2`, `fallback_used = t` in `request_log`. But helium itself answered 2 of 4 calls (3.7 s, 22 s) and hit the 30 s attempt timeout on the other 2 → 502, settled at the estimate (ADR-0003). With `max_tokens: 50` the answer was empty (`finish_reason: length`, thinking tokens used the whole budget): use ≥ 200 in demos.
+  - `9b6de43` — k6 with a Release gateway: p95 overhead **2.95 ms @ 50 req/s, 0.81 ms @ 200 req/s**; at 200 req/s p99 6.4 ms (Debug: 37 ms), max 83 ms (Debug: 262 ms). The Aspire CLI always runs `bin/Debug` (`dotnet run -c Release` is ignored, `aspire run` has no configuration option), so the Release gateway runs on its own on 5081 next to the AppHost, with the AppHost's connection string and OTLP settings. Method in `load/README.md`, Debug numbers kept for comparison.
 
 ## In progress
 - Nothing. Working tree clean.
@@ -110,6 +113,7 @@
 - **Merging to `main` happens only at the end of a step, by the user's decision** (CLAUDE.md). Keep working on `feat/v0`; don't open or merge PRs into `main` on your own. PR #2 was merged by the user on 2026-12-21 (`53edb54`), PR #4 on 2026-12-22 (`main` has everything up to `0ce5921`, step 8 included).
 
 ## Decided, not yet implemented
+- **MockProvider hardening before the v1 public deploy** (user decision, 2026-12-22; security review MEDIUM, not needed while v0 runs it locally only): cap `hang` (e.g. gateway timeout + 30 s; changes SPEC §5.8's "never answers") and `slow`; Kestrel `MaxConcurrentConnections` and `RequestHeadersTimeout`; a key on `/v1/*` or internal-only ingress; rate-limit `/_control`.
 - Process: after each step `scripts/verify.sh full` → commit → push; 3–5 bullets in `.notes/interview-notes.md` (gitignored, never committed). Notes are up to date through step 8.
 
 ## Decisions (ADRs)
@@ -130,10 +134,11 @@
 - Closed in 6.2: headers are read first and the body read is capped by Weir, so an oversized 2xx is `upstream_invalid_response`.
 
 ## Next step
-- **Step 9 follow-up (user, by hand):** open the Aspire dashboard (`dotnet run --project src/Weir.AppHost`), switch MockProvider to `server_error` / `hang`, and check `weir.upstream.duration` with `error.type` (500 / `timeout`) and `weir.requests` outcomes. Not done in this session: Claude can't view the dashboard UI. `weir.fallbacks` can't move with a single-target `mock` alias (see the open questions).
-- **Next: step 10 (delivery).** The OTLP log export audit below comes first.
-- **Prerequisite for step 10 (approved, 2026-12-22): audit the OTLP log export** before any deploy (Application Insights ingestion). From the step 8 security review (LOW): `IncludeScopes` / `IncludeFormattedMessage` are on and the error handler logs exception objects, so an Npgsql/EF exception message could reach OTLP logs. Step 10 does not start until this audit is done.
-- Before deploy, consider a manual smoke test of fallback against the real providers (flash-lite's flakiness is exactly the case step 6 handles).
+- **User:** merge PR #5 (`feat/v0` → `main`) once CI is green. After the merge, run `gh workflow run vulnerable-packages.yml` once to confirm `audit` mode on a runner (see Dependency security above).
+- **User, by hand (dashboard):** under the AppHost, switch MockProvider to `server_error` and send `demo-fallback` requests, then check `weir.upstream.duration` with `error.type` = `500` for `mock` and `weir.fallbacks`; `hang` gives `error.type` = `timeout`. Tenant creation and the mode switch are in CLAUDE.md; the tenant needs `--aliases mock,demo-fallback`.
+- **Next: audit the OTLP log export** (approved prerequisite for step 10, 2026-12-22) before any deploy (Application Insights ingestion). From the step 8 security review (LOW): `IncludeScopes` / `IncludeFormattedMessage` are on and the error handler logs exception objects, so an Npgsql/EF exception message could reach OTLP logs. Step 10 does not start until this audit is done.
+- **Then: step 10 (delivery).**
+- Before deploy, consider a manual smoke test of fallback against the real providers. Today's `demo-fallback` run already shows `gemini-helium` timing out at 30 s on half the calls; check whether the attempt timeout or the secondary model needs revisiting.
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
 1. Scaffold — 1.1 repo plumbing + Gateway + Tests + `/health/live` (+ `UserSecretsId`) · 1.2 ServiceDefaults without the standard resilience handler · 1.3 CI workflow (AC 17)
@@ -148,12 +153,10 @@
 10. Delivery — 10.1 Dockerfile · 10.2 deploy workflow (OIDC), budget alert, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
-- **(step 9) MockProvider hardening before the v1 public deploy** (security review, MEDIUM, deferred because v0 runs it locally only):
-  - `hang` and `slow` hold anonymous connections with no upper bound. Cap `hang`, e.g. gateway timeout + 30 s; this changes SPEC §5.8's "never answers".
-  - Set Kestrel `MaxConcurrentConnections` and `RequestHeadersTimeout`.
-  - Require a key on `/v1/*` or use internal-only ingress, and rate-limit `/_control`.
-- **(step 9) Fallback against MockProvider:** a single instance can't show `weir.fallbacks`. A second instance plus a Development alias `mock-fallback` would, but that widens SPEC §5.2's Development-only `mock` alias. Default: not in v0. Decide if the demo or dashboard check needs it.
-- **(step 9) k6 tail at 200 req/s:** gateway p99 37 ms, max 262 ms, with a warm gateway. Not investigated; likely pool queueing or GC. Also: there's no Release-build measurement, and the 30 ms budget is checked by `run-overhead.sh` from `summary.json`, not by a k6 threshold.
+- ~~(step 9) MockProvider hardening~~ → decided: before the v1 public deploy (see "Decided, not yet implemented").
+- ~~(step 9) Fallback against MockProvider~~ → closed by the `demo-fallback` alias (mock → real secondary), SPEC v0.11.
+- **(step 9) k6 tail:** with a Release gateway the 200 req/s p99 is 6.4 ms (Debug 37 ms), so most of the tail was the Debug build. Still open: 83 ms max spikes with a warm gateway (pool queueing or GC?), no warm-up phase in the script, and the 30 ms budget is checked by `run-overhead.sh` from `summary.json`, not by a k6 threshold.
+- **(step 9) Release under the AppHost:** the Aspire CLI can't run Release builds, so the k6 method starts the gateway by hand. Fine for now; revisit if measurements become routine (e.g. a script that starts the Release gateway with the AppHost's settings).
 
 The step 8 items below were reviewed and accepted by the user on 2026-12-22; they stay listed as known trade-offs.
 - **Real clock left in the gateway (found 2026-12-22, kept for now):** `BudgetStore` (`Budget/BudgetStore.cs`, the reserve/settle/release statement timeout) and `RequestLogWriter` (`Usage/RequestLogWriter.cs`, the log insert timeout) build `new CancellationTokenSource(options.Value.Timeout)` without `TimeProvider`. Every other gateway timer goes through `TimeProvider`: attempt timeout, overall deadline, breaker (`pipeline.TimeProvider`), tenant lookup timeout and cache expiry, migration retry delay. Keeping these two on the wall clock is arguably right (they guard against a real database hang, and a test with a driven clock would otherwise wait forever on a stuck statement), but it breaks the "TimeProvider for all time" rule. Decide: move them to `TimeProvider`, or list them as an exception in CLAUDE.md next to the rate limiters.
