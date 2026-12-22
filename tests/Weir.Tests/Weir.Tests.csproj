@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Weir.Gateway\Weir.Gateway.csproj" />
+    <ProjectReference Include="..\..\src\Weir.MockProvider\Weir.MockProvider.csproj" />
   </ItemGroup>
 
   <ItemGroup>
