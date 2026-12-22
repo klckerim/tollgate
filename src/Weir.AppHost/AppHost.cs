@@ -15,9 +15,33 @@ var database = builder.AddPostgres("postgres", password: postgresPassword, port:
     .WithDataVolume()
     .AddDatabase("weir");
 
-builder.AddDotnetProject("gateway", "../Weir.Gateway/Weir.Gateway.csproj")
+// MockProvider (SPEC §5.8): the Development-only `mock` alias points at it. Its control token is generated once and
+// kept like the database password (`aspire secret get Parameters:mock-control-token`).
+var mockControlToken = builder.AddParameter(
+    "mock-control-token",
+    new GenerateParameterDefault { MinLength = 32, Special = false },
+    secret: true,
+    persist: true);
+
+var mockProvider = builder.AddDotnetProject("mockprovider", "../Weir.MockProvider/Weir.MockProvider.csproj")
+    .WithEnvironment("MockProvider__ControlToken", mockControlToken)
+    .WithHttpHealthCheck("/health/live");
+
+// The gateway has no service discovery: it gets MockProvider's address as the `mock` provider's BaseUrl, which
+// overrides the localhost default in its appsettings.Development.json.
+var gateway = builder.AddDotnetProject("gateway", "../Weir.Gateway/Weir.Gateway.csproj")
     .WithReference(database)
     .WaitFor(database)
+    .WithEnvironment("Weir__Providers__mock__BaseUrl", ReferenceExpression.Create($"{mockProvider.GetEndpoint("http")}/v1"))
+    .WaitFor(mockProvider)
     .WithHttpHealthCheck("/health/ready");
+
+// k6 only (load/README.md): every k6 request comes from one address, so the per-IP limiter would answer 429 long
+// before the measurement means anything. Opt-in per run (`LoadTest__IpPermitsPerMinute=100000`); unset, the
+// gateway keeps its configured limit.
+if (builder.Configuration["LoadTest:IpPermitsPerMinute"] is { Length: > 0 } ipPermits)
+{
+    gateway.WithEnvironment("Weir__IpRateLimit__PermitsPerMinute", ipPermits);
+}
 
 builder.Build().Run();
