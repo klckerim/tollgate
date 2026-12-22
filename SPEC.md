@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.12 · Owner: Kerim · Last updated: 2026-12-22
+Status: Draft v0.13 · Owner: Kerim · Last updated: 2026-12-23
 
 ---
 
@@ -392,6 +392,9 @@ docs/adr/
 Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean Architecture project layers, microservices, Kubernetes. It is one small service; each of these would add ceremony I couldn't justify in an interview.
 
 ## 9. Deployment (v0)
+
+> **v0.13: Azure is out (owner's decision, 2026-12-23).** The deploy target is fixed at the deploy step, which is now the last step of the roadmap (after the local acceptance demo and the Weir Console). Candidate: Render free web service + Neon free Postgres, both in Frankfurt — [ADR-0005](docs/adr/0005-deploy-target-render-and-neon.md), Proposed. Until it is accepted, the Azure-specific items below and in §4, §5.3, §5.7, §6 and criterion 18 (Container Apps, OIDC, the Azure budget alert, Application Insights) are not built; the platform-independent requirements (one replica, same-region database, shutdown grace ≥ 65 s, probes that tolerate a cold database, forwarded-headers check) still apply to whichever target is chosen.
+
 - Docker multi-stage image → GitHub Container Registry. The package must be **public** so Container Apps can pull without credentials; check its visibility after the first push.
 - Azure Container Apps, Consumption plan, min replicas 0, **max replicas 1** (in-memory rate limiter and tenant cache). Liveness probe `/health/live`, readiness probe `/health/ready`.
 - PostgreSQL: a free-tier managed Postgres (e.g. Neon); check current free limits. **Same metro region as the app** (e.g. both in Frankfurt) — every request makes a few database round trips. Direct (non-pooled) connection string: one replica with a small Npgsql pool doesn't need an external pooler.

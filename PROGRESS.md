@@ -1,7 +1,9 @@
 # Progress
 
 ## Last session
-2026-12-22 (2) — Follow-ups before step 10. Development-only `demo-fallback` alias (`f42f158`, SPEC v0.11; secondary switched from Gemini helium to Groq in SPEC v0.12) with a live fallback demo; k6 re-measured with a Release gateway (`9b6de43`); MockProvider hardening deferred to v1 (user decision); PR #5 `feat/v0` → `main` opened. `verify.sh full` green, 533/533. The user merges PR #5.
+2026-12-23 — Roadmap changed (cleanup → local demo → Weir Console → deploy); Azure dropped, ADR-0005 (Render + Neon) Proposed, SPEC v0.13.
+
+Previous: 2026-12-22 (2) — Follow-ups before step 10. Development-only `demo-fallback` alias (`f42f158`, SPEC v0.11; secondary switched from Gemini helium to Groq in SPEC v0.12) with a live fallback demo; k6 re-measured with a Release gateway (`9b6de43`); MockProvider hardening deferred to v1 (user decision); PR #5 `feat/v0` → `main` opened. `verify.sh full` green, 533/533. The user merges PR #5.
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -123,6 +125,7 @@
 - [ADR-0002](docs/adr/0002-budget-enforcement-in-postgresql.md) — daily budget as one conditional upsert; settle/release + log in one statement; reserve not cancellable once sent; client gone after reserve → release, no upstream (Accepted).
 - [ADR-0004](docs/adr/0004-metric-names-and-genai-conventions.md) — `weir.*` metric names; GenAI semconv only for the stable `error.type` and duration buckets, with a mapping table (Accepted).
 - [ADR-0003](docs/adr/0003-settle-when-the-provider-may-have-billed.md) — settle at the estimate whenever the provider may have billed; release only when billing is impossible; re-reserve before a fallback (Accepted). Implemented in step 6.
+- [ADR-0005](docs/adr/0005-deploy-target-render-and-neon.md) — deploy to Render free web service + Neon free Postgres instead of Azure (**Proposed**; accepted at the deploy step after the listed checks).
 
 ## Findings for step 6 (from the 4.4 smoke test) — addressed in step 6
 - **`gemini-3.1-flash-lite` is unstable:** of 11 smoke-test calls (2026-12-21, 21:45–21:55 +03), 5 answered 200, 3 answered 503 (one after 32 s), 3 sent no response headers for 60–300 s. `gemini-helium` and both Groq models answered every call.
@@ -135,12 +138,17 @@
 - Per-IP limiter moved from v1 to v0 (step 7.2, AC 16b), with forwarded headers off by default, `ForwardLimit` = 1 and an explicit `KnownNetworks` list (startup fails if enabled and empty). Production on Container Apps trusts `0.0.0.0/0` + `::/0` explicitly because only the ingress can reach the container; checked after the first deploy with spoofed `X-Forwarded-For` values (SPEC §9).
 - Closed in 6.2: headers are read first and the body read is capped by Weir, so an oversized 2xx is `upstream_invalid_response`.
 
+## Roadmap (changed by the user, 2026-12-23)
+1. **Pre-deploy cleanup** — every open item that doesn't depend on the deploy platform (session of 2026-12-23).
+2. **Local acceptance demo** — `scripts/demo.sh` + `docs/DEMO.md` (next session).
+3. **Weir Console** — the v1 dashboard, moved before deploy: React + Vite + TypeScript; Playground, usage panel, chaos panel; read-only admin endpoints behind a separate admin key. Planned as its own milestone (spec + plan first).
+4. **Deploy (step 10)** — last. No deploy before the product has been seen and tested end to end through a UI locally.
+
+Platform: Azure is out. Candidate Render free web service + Neon free Postgres (both card-free, Frankfurt) — ADR-0005, **Proposed**; the user verifies that Render needs no card. SPEC v0.13 §9 carries the note. Nothing Azure-specific is built (OIDC, budget alert, Application Insights).
+
 ## Next step
-- **User:** merge PR #5 (`feat/v0` → `main`) once CI is green. After the merge, run `gh workflow run vulnerable-packages.yml` once to confirm `audit` mode on a runner (see Dependency security above).
-- **User, by hand (dashboard):** under the AppHost, switch MockProvider to `server_error` and send `demo-fallback` requests, then check `weir.upstream.duration` with `error.type` = `500` for `mock` and `weir.fallbacks`; `hang` gives `error.type` = `timeout`. Tenant creation and the mode switch are in CLAUDE.md; the tenant needs `--aliases mock,demo-fallback`.
-- **Next: audit the OTLP log export** (approved prerequisite for step 10, 2026-12-22) before any deploy (Application Insights ingestion). From the step 8 security review (LOW): `IncludeScopes` / `IncludeFormattedMessage` are on and the error handler logs exception objects, so an Npgsql/EF exception message could reach OTLP logs. Step 10 does not start until this audit is done.
-- **Then: step 10 (delivery).**
-- **Before step 10 (user, 2026-12-22): review the reliability of the Gemini fallbacks in `fast` / `writer` and the attempt timeout.** `gemini-helium` timed out at 30 s on 2 of 4 demo calls, and `gemini-3.1-flash-lite` was flaky in the 4.4 smoke test. Options: other Gemini models (e.g. `gemini-3.5-flash-lite`), a shorter `AttemptSeconds`, and a separate configurable connect timeout (`SocketsHttpHandler.ConnectTimeout`), so a stuck connect fails fast and falls back instead of using the whole attempt (see the cold-connect 502 above). Decide with a manual smoke test against the real providers. Any change to the alias targets or timeouts is a SPEC change.
+- Pre-deploy cleanup (roadmap item 1): inventory of open items, sorted into (a) platform-independent / now, (b) deploy-platform dependent / deferred to deploy, (c) Console or v1 scope. Wait for the user's approval of the list, then one commit per item.
+- PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `main` (workflow_dispatch 2026-12-22 02:49, schedule 12:42), so `audit` mode works on a runner.
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
 1. Scaffold — 1.1 repo plumbing + Gateway + Tests + `/health/live` (+ `UserSecretsId`) · 1.2 ServiceDefaults without the standard resilience handler · 1.3 CI workflow (AC 17)
@@ -152,7 +160,7 @@
 7. Rate limiting — 7.1 per-tenant token bucket (AC 16) · 7.2 per-IP limiter before authentication + forwarded headers (AC 16b)
 8. Observability — 8.1 `Weir` meter + MeterListener tests · 8.2 OTel wiring, GenAI semconv check, Aspire dashboard check
 9. MockProvider — 9.1 app + control endpoint · 9.2 AppHost wiring, k6 overhead measurement ✅
-10. Delivery — 10.1 Dockerfile · 10.2 deploy workflow (OIDC), budget alert, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
+10. Delivery (last, after the demo and the Console; target per ADR-0005) — 10.1 Dockerfile · 10.2 deploy workflow, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
 - ~~(step 9) MockProvider hardening~~ → decided: before the v1 public deploy (see "Decided, not yet implemented").
