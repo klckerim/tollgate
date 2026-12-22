@@ -29,6 +29,19 @@ fi
 echo "==> restore"
 dotnet restore Weir.slnx --nologo
 
+if [[ "$mode" == "full" ]]; then
+  echo "==> vulnerable packages"
+  # Known advisories in direct or transitive packages fail the check. `dotnet list package` exits 0 even when it
+  # finds some, so read its JSON: any "vulnerabilities" entry, or a "problems" entry (e.g. an unreachable source,
+  # so the check could not run), is a failure.
+  vulnerable_json="$(dotnet list Weir.slnx package --vulnerable --include-transitive --no-restore --format json)"
+  if grep -qE '"(vulnerabilities|problems)"' <<<"$vulnerable_json"; then
+    dotnet list Weir.slnx package --vulnerable --include-transitive --no-restore >&2 || true
+    echo "Vulnerable packages found (or the check could not run); see above." >&2
+    exit 1
+  fi
+fi
+
 echo "==> format"
 dotnet format Weir.slnx --verify-no-changes --no-restore
 
