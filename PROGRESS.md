@@ -1,7 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-22 — Wrap-up after the step 8 follow-ups. Today: OTel export test race fixed (`4f4e4b1`); provider keys under the AppHost confirmed; overall-deadline tests driven by a fake clock (`5f44340`, new test package `Microsoft.Extensions.TimeProvider.Testing`); the user's YamlDotNet security pin (`3ebcdb1`) reviewed and kept; `verify.sh full` fails on vulnerable packages (`b09becc`); a daily `Vulnerable packages` workflow (`verify.sh audit`). All user decisions of the day approved. `verify.sh full` green, 509/509. Branch `feat/v0`; `main` has everything up to `0ce5921` (PR #4).
+2026-12-22 — Step 9 done: MockProvider (`b7860d3`) and AppHost wiring + k6 overhead measurement (`7a827ad`). `verify.sh full` green, 533/533. Code and security reviews ran on both sub-steps; all their findings were fixed or are listed below. Branch `feat/v0`, pushed; `main` has everything up to `0ce5921` (PR #4). Step 9 is ready for the user's merge decision.
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -84,6 +84,19 @@
   - Flaky export test fixed: `LockedCollection<T>` for the in-memory exporters, assertions on a snapshot after `ForceFlush` (root cause above; no retry, no skip). CLAUDE.md: "Flaky tests are bugs: fix the root cause, never retry or skip."
   - Overall-deadline tests made deterministic: `TimeoutTests` (deadline after the body was sent, before it was sent, between attempts) and `UsageMetricsTests.Attempt_cut_off_by_the_overall_deadline_is_billed_and_marked_cancelled` take `Microsoft.Extensions.Time.Testing.FakeTimeProvider` as `clock:`, wait until each fake provider has the call, then `Advance`. Before: 3 red full-suite runs out of 51 (the re-reserve between attempts could take longer than the 0.3 s window, so the secondary was never called). The hand-written `FakeTimeProvider` stays for the other tests: they rely on its real timers (~20 tests with `Hang()` and short real timeouts); moving them all to the driven clock would be a separate change.
   - Provider keys under the AppHost (step 8 assumed they were missing, wrongly): the AppHost starts the gateway with its `http` launch profile (`ASPNETCORE_ENVIRONMENT=Development`), so the gateway's user-secrets are loaded. Checked without spending tokens: a request with `temperature: 5` through the AppHost gateway got Groq's 400 "must be at most 2" on attempt 1, while the same body sent to Groq without a key gets 401 "Invalid API Key". Only `primary` was exercised; `secondary` is read the same way. No code change; CLAUDE.md notes it.
+- Step 9.1 `b7860d3` — `src/Weir.MockProvider`: OpenAI-compatible `/v1/chat/completions` with a deterministic body and `usage` (10/20/30, `model` echoed back). A global mode `ok | rate_limited | server_error | slow | hang` is switched through `POST /_control/mode` (and read with `GET`).
+  - Control token: bearer token, SHA-256 + `FixedTimeEquals`. With no token configured the endpoint is off (404). A weak token (< 16 chars, surrounding whitespace) fails startup.
+  - The token is checked before the body is read. The handler reads the raw body because minimal APIs bind before filters run; both reviewers found this.
+  - Bodies are capped (completions 64 KB, control 1 KB → 413), and so is `model` (256 chars).
+  - It has an explicit `Main` and no appsettings.json, so it doesn't clash with the gateway's `Program` / appsettings in the test project.
+  - 24 tests. `slow` is driven by a FakeTimeProvider; `hang` is observed server-side with an `IStartupFilter` probe. Mutation-checked: removing the token check → 5 red; ignoring `RequestAborted` in `hang` → red.
+- Step 9.2 `7a827ad` — the AppHost runs MockProvider with a persisted generated `mock-control-token` parameter.
+  - The gateway gets `Weir__Providers__mock__BaseUrl` from the mock's endpoint (user decision: env var, no ServiceDiscovery package). `appsettings.Development.json` now points at `http://localhost:5090/v1` (it was `http://mockprovider/v1`, which never resolved).
+  - Opt-in `LoadTest:IpPermitsPerMinute` on the AppHost raises the gateway's per-IP limit for k6 runs only.
+  - `load/overhead.js` + `load/run-overhead.sh`: user decision, pinned `grafana/k6:2.4.0` image, `--add-host host-gateway`.
+  - Measured p95 overhead: **3.84 ms @ 50 req/s, 2.48 ms @ 200 req/s** (SPEC §6: < 30 ms). Every request returned 200 and no iterations were dropped. Results and caveats are in `load/README.md`.
+  - Smoke check under the AppHost: `mock` → 200 with `X-Weir-*` headers; `rate_limited` / `server_error` → 502 `upstream_unavailable`; `slow` → 200 after 5 s; `hang` → 502 after the 30 s attempt timeout.
+
 ## In progress
 - Nothing. Working tree clean.
 
@@ -117,7 +130,8 @@
 - Closed in 6.2: headers are read first and the body read is capped by Weir, so an oversized 2xx is `upstream_invalid_response`.
 
 ## Next step
-- **Step 9 (not started; the user starts it in plan mode):** 9.1 MockProvider app + control endpoint (SPEC §5.8), then 9.2 AppHost wiring and the k6 overhead measurement. With MockProvider in the AppHost, re-check fallback metrics (`weir.fallbacks`, `weir.upstream.duration`) in the Aspire dashboard against real traffic. The gateway under the AppHost already reads its user-secrets (provider keys).
+- **Step 9 follow-up (user, by hand):** open the Aspire dashboard (`dotnet run --project src/Weir.AppHost`), switch MockProvider to `server_error` / `hang`, and check `weir.upstream.duration` with `error.type` (500 / `timeout`) and `weir.requests` outcomes. Not done in this session: Claude can't view the dashboard UI. `weir.fallbacks` can't move with a single-target `mock` alias (see the open questions).
+- **Next: step 10 (delivery).** The OTLP log export audit below comes first.
 - **Prerequisite for step 10 (approved, 2026-12-22): audit the OTLP log export** before any deploy (Application Insights ingestion). From the step 8 security review (LOW): `IncludeScopes` / `IncludeFormattedMessage` are on and the error handler logs exception objects, so an Npgsql/EF exception message could reach OTLP logs. Step 10 does not start until this audit is done.
 - Before deploy, consider a manual smoke test of fallback against the real providers (flash-lite's flakiness is exactly the case step 6 handles).
 
@@ -130,10 +144,17 @@
 6. Fallback — 6.1 decision table (pure) · 6.2 attempt loop (AC 11, 12, 14) · 6.3 timeouts, deadline, all-fail, client disconnect, billed attempts + re-reserve per ADR-0003 (AC 12, 12b, 15, 15b) · 6.4 per-provider breaker, all-open 503 (AC 13, 13b)
 7. Rate limiting — 7.1 per-tenant token bucket (AC 16) · 7.2 per-IP limiter before authentication + forwarded headers (AC 16b)
 8. Observability — 8.1 `Weir` meter + MeterListener tests · 8.2 OTel wiring, GenAI semconv check, Aspire dashboard check
-9. MockProvider — 9.1 app + control endpoint · 9.2 AppHost wiring, k6 overhead measurement
+9. MockProvider — 9.1 app + control endpoint · 9.2 AppHost wiring, k6 overhead measurement ✅
 10. Delivery — 10.1 Dockerfile · 10.2 deploy workflow (OIDC), budget alert, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
+- **(step 9) MockProvider hardening before the v1 public deploy** (security review, MEDIUM, deferred because v0 runs it locally only):
+  - `hang` and `slow` hold anonymous connections with no upper bound. Cap `hang`, e.g. gateway timeout + 30 s; this changes SPEC §5.8's "never answers".
+  - Set Kestrel `MaxConcurrentConnections` and `RequestHeadersTimeout`.
+  - Require a key on `/v1/*` or use internal-only ingress, and rate-limit `/_control`.
+- **(step 9) Fallback against MockProvider:** a single instance can't show `weir.fallbacks`. A second instance plus a Development alias `mock-fallback` would, but that widens SPEC §5.2's Development-only `mock` alias. Default: not in v0. Decide if the demo or dashboard check needs it.
+- **(step 9) k6 tail at 200 req/s:** gateway p99 37 ms, max 262 ms, with a warm gateway. Not investigated; likely pool queueing or GC. Also: there's no Release-build measurement, and the 30 ms budget is checked by `run-overhead.sh` from `summary.json`, not by a k6 threshold.
+
 The step 8 items below were reviewed and accepted by the user on 2026-12-22; they stay listed as known trade-offs.
 - **Real clock left in the gateway (found 2026-12-22, kept for now):** `BudgetStore` (`Budget/BudgetStore.cs`, the reserve/settle/release statement timeout) and `RequestLogWriter` (`Usage/RequestLogWriter.cs`, the log insert timeout) build `new CancellationTokenSource(options.Value.Timeout)` without `TimeProvider`. Every other gateway timer goes through `TimeProvider`: attempt timeout, overall deadline, breaker (`pipeline.TimeProvider`), tenant lookup timeout and cache expiry, migration retry delay. Keeping these two on the wall clock is arguably right (they guard against a real database hang, and a test with a driven clock would otherwise wait forever on a stuck statement), but it breaks the "TimeProvider for all time" rule. Decide: move them to `TimeProvider`, or list them as an exception in CLAUDE.md next to the rate limiters.
 - (step 8 code review, accepted) An exception thrown inside `ProviderForwarder.SendAsync` (a Weir bug; it catches transport errors itself) records no `weir.upstream.duration` for that attempt.
