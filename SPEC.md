@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.15 · Owner: Kerim · Last updated: 2026-12-23
+Status: Draft v0.16 · Owner: Kerim · Last updated: 2026-12-23
 
 ---
 
@@ -201,14 +201,16 @@ If that transaction fails, the client still gets the provider's response (the wo
 
 Providers: primary is Groq, secondary is Google Gemini through its OpenAI-compatible endpoint — two different companies, so fallback isolates real failures. Tests use fakes for both.
 
-Aliases (v0, checked 2026-12-21 against the providers' official pages; sources, prices and the usage smoke test are in `docs/pricing-sources.md`):
+Aliases (v0, checked 2026-12-21 against the providers' official pages, secondary changed 2026-12-23 after a reliability smoke test; sources, prices and both smoke tests are in `docs/pricing-sources.md`):
 
 | Alias | Primary (Groq) | Secondary (Gemini) |
 |---|---|---|
-| `fast` | `openai/gpt-oss-20b` | `gemini-3.1-flash-lite` |
-| `writer` | `openai/gpt-oss-120b` | `gemini-helium` |
+| `fast` | `openai/gpt-oss-20b` | `gemini-3.5-flash-lite` |
+| `writer` | `openai/gpt-oss-120b` | `gemini-3.5-flash-lite` |
 
-All four can think; each reports its thinking tokens somewhere in `usage` (§5.4 step 3), and each accepts `reasoning_effort` to control the level, which Weir passes through untouched.
+Both aliases fall back to `gemini-3.5-flash-lite` (Stable): in the smoke test of 2026-12-23 it answered 8 of 8 calls once a connection existed, `gemini-helium` 2 of 8 (30 s timeouts after the body was sent, 503s), and `gemini-3.1-flash-lite` had been intermittent on 2026-12-21. `writer`'s fallback is therefore a smaller model than its primary: a reliable answer over a stronger one that often times out and is billed at the estimate (ADR-0003).
+
+All three can think; each reports its thinking tokens somewhere in `usage` (§5.4 step 3), and each accepts `reasoning_effort` to control the level, which Weir passes through untouched.
 
 Configuration (`appsettings.json`; secrets from environment variables such as `Weir__Providers__primary__ApiKey`, locally from user-secrets):
 
@@ -221,15 +223,14 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
     },
     "Aliases": {
       "fast":   [ { "Provider": "primary",   "Model": "openai/gpt-oss-20b" },
-                  { "Provider": "secondary", "Model": "gemini-3.1-flash-lite" } ],
+                  { "Provider": "secondary", "Model": "gemini-3.5-flash-lite" } ],
       "writer": [ { "Provider": "primary",   "Model": "openai/gpt-oss-120b" },
-                  { "Provider": "secondary", "Model": "gemini-helium" } ]
+                  { "Provider": "secondary", "Model": "gemini-3.5-flash-lite" } ]
     },
     "Pricing": [
       { "Provider": "primary",   "Model": "openai/gpt-oss-20b",    "InputPer1M": 0.17, "OutputPer1M": 0.36 },
       { "Provider": "primary",   "Model": "openai/gpt-oss-120b",   "InputPer1M": 0.33, "OutputPer1M": 0.71 },
-      { "Provider": "secondary", "Model": "gemini-3.1-flash-lite", "InputPer1M": 0.25, "OutputPer1M": 1.50 },
-      { "Provider": "secondary", "Model": "gemini-helium",         "InputPer1M": 1.50, "OutputPer1M": 7.50 }
+      { "Provider": "secondary", "Model": "gemini-3.5-flash-lite", "InputPer1M": 0.30, "OutputPer1M": 2.50 }
     ],
     "DefaultCompletionReserve": 512,
     "EstimatorExactCountMaxChars": 262144,
@@ -443,7 +444,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 
 ## 12. Known limitations (v0) — copy into the README
 - **Single replica.** Rate limiter, tenant cache and startup migrations assume one instance. The gateway is a single point of failure.
-- **Thinking tokens make overrun the normal case.** Three of the four v0 models think at their default level (`gemini-3.1-flash-lite` did only at `high`); a one-line answer cost up to ~360 thinking tokens in the smoke test (§5.4, `docs/pricing-sources.md`). A request without `max_tokens` reserves `DefaultCompletionReserve`, which thinking can exceed. Clients can lower thinking with `reasoning_effort`.
+- **Thinking tokens make overrun the normal case.** Both Groq models think at their default level; `gemini-3.5-flash-lite` used about 7 thinking tokens for a one-sentence answer (2026-12-23); a one-line answer cost up to ~360 thinking tokens in the first smoke test (§5.4, `docs/pricing-sources.md`). A request without `max_tokens` reserves `DefaultCompletionReserve`, which thinking can exceed. Clients can lower thinking with `reasoning_effort`.
 - **Budget overrun is possible, and its bound is loose.** Actual usage can exceed the estimate: no completion limit is sent upstream, so a request without `max_tokens` reserves `DefaultCompletionReserve` but can produce up to the model's maximum output; non-OpenAI tokenizers and images given by URL add to the gap. The worst case per tenant is roughly (requests in flight at once) × (model's maximum output) — the RPM limit caps the arrival rate, not the overlap. `used` can go over the limit; later requests are then refused. `request_log.estimated_tokens` records the estimate so the gap can be measured (§13).
 - **Leaked reservations.** If the process dies between reserve and settle, or settlement fails, the reservation stays until the UTC day rolls over. It errs toward over-counting. A shutdown grace period ≥ 65 s (§9) keeps deploys from causing this, but doesn't cover crashes. (v2: reservation rows with a TTL.)
 - **Counted but maybe not billed.** An attempt that was sent and then timed out, broke off or lost its client is settled at the estimate, because the provider may have billed it (ADR-0003). If the provider didn't bill it, the tenant has lost that budget. With fallback, a request can cost up to (number of targets) × estimate. An unreliable provider therefore uses up tenants' budgets; the circuit breaker limits how often.
