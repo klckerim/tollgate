@@ -488,3 +488,6 @@ $RECYCLE.BIN/
 
 # Personal notes, never committed
 .notes/
+
+# k6 run output (load/run-overhead.sh); results worth keeping go into load/README.md
+load/results/

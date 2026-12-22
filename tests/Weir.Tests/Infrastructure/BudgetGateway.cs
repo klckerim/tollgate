@@ -45,7 +45,7 @@ public sealed class BudgetGateway(
         long dailyLimit = Limit,
         Dictionary<string, string?>? settings = null,
         FakeProvider? secondary = null,
-        FakeTimeProvider? clock = null,
+        TimeProvider? clock = null,
         int? maxPoolSize = null,
         string[]? aliases = null)
     {

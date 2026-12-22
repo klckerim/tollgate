@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/Weir.AppHost/Weir.AppHost.csproj" />
     <Project Path="src/Weir.Gateway/Weir.Gateway.csproj" />
+    <Project Path="src/Weir.MockProvider/Weir.MockProvider.csproj" />
     <Project Path="src/Weir.ServiceDefaults/Weir.ServiceDefaults.csproj" />
   </Folder>
   <Folder Name="/tests/">

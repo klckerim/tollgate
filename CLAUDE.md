@@ -13,6 +13,7 @@ Read these before working:
 - Before starting a step, tell me in 2–3 lines what you'll change and how you'll test it.
 - If the SPEC is ambiguous, or a change would deviate from the SPEC or an ADR: stop and ask, or propose a new ADR in `docs/adr/`. Never change scope silently.
 - After each step: `scripts/verify.sh full` green → commit → push. Stop and ask only for decisions that deviate from SPEC/ADR, new packages, or anything irreversible.
+- Merging into `main` happens only at the end of a step, and only when I decide. Never open or merge a PR into `main` on your own.
 - After each step, append 3–5 bullets to `.notes/interview-notes.md` (decision, rejected alternative, trade-off, likely interview question). `.notes/` is personal and gitignored: never commit it.
 - At the end of a session, or when I say "wrap up": update `PROGRESS.md` (done / in progress / next step / open questions) and commit.
 
@@ -20,7 +21,7 @@ Read these before working:
 - Build: `dotnet build`
 - Test: `dotnet test --solution Weir.slnx` (Docker must be running for Testcontainers). One test: `dotnet test --solution Weir.slnx --filter-method "*.Live_health_check_returns_200"`.
   - Tests run on Microsoft.Testing.Platform (`global.json` → `test.runner`) because xunit.v3 4.x is MTP-based and the .NET 10 SDK no longer runs MTP projects through VSTest; pass `--solution` / `--project`, not a positional path.
-- Full local check: `scripts/verify.sh full` (same as CI); `scripts/verify.sh fast` = format + build only.
+- Full local check: `scripts/verify.sh full` (same as CI): restore, known-vulnerable packages (direct and transitive; any advisory fails), format, build, tests. `scripts/verify.sh fast` = format + build only. `scripts/verify.sh audit` = restore + vulnerable packages only; the `Vulnerable packages` workflow runs it daily and on demand.
 - Run locally: `dotnet run --project src/Weir.AppHost` (gateway + PostgreSQL + MockProvider, Aspire dashboard). Building the AppHost needs the Aspire CLI bundle in `~/.aspire`; `scripts/verify.sh` installs it on first run (~370 MB).
 - Create a tenant in the local AppHost database (AppHost running; PostgreSQL on `localhost:55432`, password generated once and kept in the AppHost's secrets, which `aspire secret` reads; the AppHost runs as `Production`):
   ```sh
@@ -29,6 +30,8 @@ Read these before working:
   ```
   - Also `tenants deactivate --name <name>` and `tenants list`. Aliases must exist in `Weir:Aliases`; in Development, `appsettings.Development.json` defines the `mock` alias (MockProvider, step 9). stdout carries only the new key (`-v q` keeps `dotnet run`'s banner off stdout, so `KEY=$(…)` works); messages go to stderr; exit codes 0 ok, 1 failed, 2 bad arguments. The CLI never migrates: start the gateway once first. Keep `aspire.cli@<version>` in step with the Aspire packages.
   - The gateway's `launchSettings.json` sets `ASPNETCORE_ENVIRONMENT=Development`, so `dotnet run` also reads its user-secrets (e.g. `ConnectionStrings:weir`). The AppHost starts the gateway with the same launch profile, so under the AppHost it reads them too (provider keys `Weir:Providers:<name>:ApiKey`), even though the AppHost itself runs as `Production`.
+- MockProvider (SPEC §5.8): under the AppHost on `http://localhost:5090`; the gateway gets its address as `Weir__Providers__mock__BaseUrl`. Switch modes with `curl -X POST localhost:5090/_control/mode -H "Authorization: Bearer $TOKEN" -d '{"mode":"server_error"}'` (`ok | rate_limited | server_error | slow | hang`); the token is generated once: `dotnet dnx --yes aspire.cli@17.0.2 -- secret get Parameters:mock-control-token --environment Production --apphost src/Weir.AppHost/Weir.AppHost.csproj`. Without `MockProvider:ControlToken` (e.g. a plain `dotnet run`) the control endpoint is off (404).
+- Gateway overhead with k6 (SPEC §6): `GATEWAY_URL=http://host.docker.internal:5081 WEIR_KEY=... load/run-overhead.sh` against a Release gateway on 5081 next to the AppHost (the Aspire CLI only runs Debug builds); steps and results in `load/README.md`. k6 runs from a pinned Docker image, nothing to install.
 - Format check: `dotnet format --verify-no-changes`
 - Add a migration: `dotnet tool restore` once, then `dotnet ef migrations add <Name> --project src/Weir.Gateway --output-dir Data/Migrations`. `Migrations_are_up_to_date_with_the_model` fails if the model changes without one.
 
@@ -42,7 +45,8 @@ Read these before working:
   - `Microsoft.ML.Tokenizers`, `Microsoft.ML.Tokenizers.Data.O200kBase`
   - `OpenTelemetry.*`, `Azure.Monitor.OpenTelemetry.AspNetCore`
   - Local tools (`dotnet-tools.json`): `dotnet-ef`
-  - Tests: xUnit v3, `Microsoft.AspNetCore.Mvc.Testing`, `Testcontainers.PostgreSql`. No VSTest packages (`Microsoft.NET.Test.Sdk`, `xunit.runner.visualstudio`): `dotnet test` and C# Dev Kit both run xunit.v3 natively over MTP.
+  - Security pins: `YamlDotNet` 18.1.2 in `Weir.AppHost` (transitive from `Aspire.Hosting` 17.0.2 / `KubernetesClient`, which allow 18.1.0; GHSA-r5w3-c3gf-w53h, CVE-2026-142212, fixed in 18.1.2). Pinned as a direct reference in the only project that needs it. Remove the pin once Aspire itself requires a fixed version. A new security pin needs no approval, but it gets a line here.
+  - Tests: xUnit v3, `Microsoft.AspNetCore.Mvc.Testing`, `Testcontainers.PostgreSql`, `Microsoft.Extensions.TimeProvider.Testing` (its `FakeTimeProvider` drives timers). No VSTest packages (`Microsoft.NET.Test.Sdk`, `xunit.runner.visualstudio`): `dotnet test` and C# Dev Kit both run xunit.v3 natively over MTP.
 - Ask before adding anything else. In particular: no FluentAssertions (commercial license since v8; use xUnit `Assert`), no mocking library (fakes are hand-written), no MediatR, no Newtonsoft.Json.
 
 ## Code rules
@@ -71,10 +75,12 @@ Read these before working:
 - Budget tests, especially concurrency (criterion 8) and day rollover (criterion 9), run against real PostgreSQL. Never an in-memory database.
 - Tests set small timeouts and breaker thresholds through configuration; no test should wait more than a few seconds.
 - Flaky tests are bugs: fix the root cause, never retry or skip.
+- A test that needs a timer to fire in a given phase (attempt timeout, overall deadline) drives the gateway's clock: `Microsoft.Extensions.Time.Testing.FakeTimeProvider` passed as `clock:`, wait until the fake provider has the call, then `Advance`. Never a real-time window. The hand-written `Infrastructure/FakeTimeProvider` only fixes the date; its timers are real.
 - Unit tests for pure logic: estimator, key hashing, pricing, the fallback decision table.
 
 ## Definition of done (every step)
 - `dotnet build` with zero warnings, `dotnet test` green, `dotnet format` clean.
+- Never commit while `scripts/verify.sh full` is red, even when the failing test looks unrelated to the change: stop and ask.
 - New behavior is covered by a test.
 - Committed with a Conventional Commit message, e.g. `feat(budget): reserve tokens atomically`.
 - SPEC or an ADR updated if the step changed a decision.
