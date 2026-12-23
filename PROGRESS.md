@@ -1,6 +1,8 @@
 # Progress
 
 ## Last session
+2026-12-24 (2) — PR #6 merged by the user; `vulnerable-packages.yml` dispatched on `main`: green. **Console step 2 done** (`7a76062`, C1–C3): `Admin/` (`AdminOptions` + validator, `AdminKey` scheme with SHA-256 + `FixedTimeEquals`, `Admin` policy, `GET /admin/info`), shared `Auth/BearerToken`, AppHost `admin-api-key` parameter (generated, persisted), SPEC v0.27 (§14.3 404 catch-all wording, §14.4 `DashboardUrl` must be absolute http(s)). Gotcha: `FallbackPolicy` challenges unmatched paths with the tenant scheme (401), so unset → anonymous 404 catch-all, and inside the authorized group a 404 catch-all keeps a typo'd `/admin` route from looking like a rejected admin key. code-reviewer + security-reviewer: no blockers; fixed: group 404 catch-all, half-configured chaos target not counted, `DashboardUrl` without user info, inaccurate "only the hash is kept" comment. Two mutation checks (`Matches` always true → 4 red; group catch-alls removed → 4 red). `verify.sh full` green, 625/625.
+
 2026-12-24 (1) — **PR #6 (`feat/v0` → `main`) opened**; the user merges once CI is green. Work continues on **`feat/console`**. **Weir Console planned:** SPEC v0.26 §14 (architecture, admin auth, endpoints, local fallback with `mockprovider-b`, screens, look, tests, criteria C1–C12), ADR-0006, CLAUDE.md (`Admin/` folder, approved npm packages, admin key / control token rules). No code yet.
 
 2026-12-23 (7) — **Request id for the demo (user's request after running it):** every `/v1/*` response carries `x-weir-request-id` = the request's W3C trace id, errors included; `request_log.trace_id` (migration `AddRequestLogTraceId`); SPEC v0.25 (§5.1, §5.6, AC 5b), 7 tests, two mutation checks. `demo.sh` prints per request the request id, the dashboard trace link and the log row by trace id, and per step the metric + filter; `docs/DEMO.md` has a per-step table (expected status → where to look → what you see). One full run; all 12 trace links rendered in headless Chrome and opened the right trace.
@@ -183,8 +185,8 @@ Next, in this order (decisions already made by the user):
 Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `main` (dispatch and schedule), so `audit` mode works on a runner.
 
 ## Next step
-- After PR #6 is merged: `gh workflow run vulnerable-packages.yml` once.
-- **Console step 2** (SPEC §14.3, C1–C3): `Admin/` options + `AdminKey` scheme + `/admin/info`, AppHost admin key parameter. code-reviewer + security-reviewer before the commit.
+- **Console step 3** (SPEC §14.4, C4–C6): migration `AddRequestLogTraceIdIndex` + `GET /admin/requests` (filters, keyset paging, fixed field list, tenant-scoped trace search). code-reviewer + security-reviewer before the commit.
+- Carried from step 2's reviews: AppHost must set `Weir__Admin__DashboardUrl` (step 4, already planned; until then `/admin/info` returns `dashboardUrl: null` locally). Chaos targets get startup validation in step 5 (today `chaosEnabled` only requires a non-empty `BaseUrl` and `Token`). Admin key has a length rule only, no entropy rule; the AppHost generates it, and the production protection of `/admin` is decided at deploy (§14.1). Check once that the Aspire dashboard masks `Weir__Admin__ApiKey` in the gateway's environment view.
 
 ## Weir Console milestone (roadmap item 3) — plan approved 2026-12-24
 User's decisions: admin key pasted by the operator (`sessionStorage`); e2e smoke local only (`verify.sh e2e`), Chromium only; `mockprovider-b` + `local-fallback` alias approved (add in step 5 without asking); `npm audit` fails on any production advisory, high/critical only for dev dependencies (rationale as a comment in `verify.sh`); Node = Active LTS 26 locally and in CI (`.nvmrc`); no UI library, design tokens for screenshot-quality look; `/admin` production protection decided at deploy. code-reviewer + security-reviewer before committing steps 2, 3 and 5. Stop and wrap up when context nears 50 %.
@@ -192,7 +194,7 @@ User's decisions: admin key pasted by the operator (`sessionStorage`); e2e smoke
 | # | Work | Criteria | Status |
 |---|---|---|---|
 | 1 | SPEC §14, ADR-0006, CLAUDE.md | — | ✅ |
-| 2 | `Admin/`: options, `AdminKey` scheme, `/admin/info`, AppHost admin key | C1–C3 | |
+| 2 | `Admin/`: options, `AdminKey` scheme, `/admin/info`, AppHost admin key | C1–C3 | ✅ `7a76062` |
 | 3 | `request_log(trace_id)` index + `GET /admin/requests` | C4–C6 | |
 | 4 | `GET /admin/tenants`, AppHost `DashboardUrl` | C7 | |
 | 5 | Chaos proxy, `mockprovider-b`, `mock-b`, `local-fallback` | C8 | |
