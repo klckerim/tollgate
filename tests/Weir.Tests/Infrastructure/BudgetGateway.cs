@@ -95,6 +95,8 @@ public sealed class BudgetGateway(
 
     public Task<HttpResponseMessage> GetAsync(string path) => client.GetAsync(path, CancellationToken);
 
+    public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request) => client.SendAsync(request, CancellationToken);
+
     /// <summary>
     /// A finished request's concurrency slot is freed once its middleware unwinds, a moment after its response and log
     /// row: retry a 503 for a short while instead of racing it.

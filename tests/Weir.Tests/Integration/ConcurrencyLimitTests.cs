@@ -31,6 +31,7 @@ public sealed class ConcurrencyLimitTests(PostgresFixture postgres)
         using var second = await gateway.PostAsync();
 
         await OpenAiErrorAssert.HasErrorAsync(second, HttpStatusCode.ServiceUnavailable, "api_error", "server_overloaded");
+        Assert.Matches("^[0-9a-f]{32}$", Assert.Single(second.Headers.GetValues(RequestId.HeaderName)));
         Assert.Equal(TimeSpan.FromSeconds(1), second.Headers.RetryAfter?.Delta);
         Assert.Single(primary.Requests);
         // Only the first request's reservation is held: the second was refused before it reserved anything.

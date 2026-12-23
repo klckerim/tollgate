@@ -28,6 +28,7 @@ builder.AddRateLimiting();
 
 var app = builder.Build();
 
+app.UseRequestId();
 app.UseTrustedForwardedHeaders();
 app.UseRequestMetrics();
 app.UseOpenAiErrorHandler();

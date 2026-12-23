@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.24 · Owner: Kerim · Last updated: 2026-12-23
+Status: Draft v0.25 · Owner: Kerim · Last updated: 2026-12-23
 
 ---
 
@@ -99,6 +99,7 @@ Response:
 - An upstream response body is read up to `MaxResponseBodyBytes` (config, default 4 MiB) and no further. 4 MiB is far above any real non-streaming completion (100,000 output tokens at ~4 bytes per token is ~400 KiB of text, a few times that with JSON escaping or `n` > 1) and small enough that the concurrency limit (§5.3) × this bound stays near a small instance's memory (§12). It matches `MaxRequestBodyBytes`. A completion larger than that is answered with `502 upstream_invalid_response` and settled at the estimate (below). The status code is read before the body, so a body that is oversized, or whose read fails (reset, timeout), is classified by its status: with a 2xx it is handled like a 2xx whose body isn't a JSON object (`502 upstream_invalid_response`, no fallback, settled at the estimate — the provider did the work, §5.4); with any other status it is an attempt failure (next target, §5.5).
 - Return the provider's JSON body unchanged, with the provider's status code. Provider response headers are an allow-list: `Content-Type`, plus `Retry-After` on a passed-through 4xx.
 - On every response that came from a provider (2xx or a passed-through 4xx), add `x-weir-provider`, `x-weir-model`, `x-weir-attempts`. On 2xx only, add `x-weir-budget-remaining` = max(0, limit − used − reserved) after settlement. Under concurrent load it is a snapshot, not an exact figure.
+- Every `/v1/*` response, errors included (401, 429 from either limiter, 503 `server_overloaded`, 404, the error handler's 500), carries `x-weir-request-id`: the request's W3C trace id (32 lowercase hex digits), the trace id of ASP.NET Core's request span. The chat completion's `request_log` row stores the same value as `trace_id` (§5.6), so a response, its log row and its trace in the dashboard can be matched. Set first in the pipeline, when the response starts. Health endpoints don't carry it. It is a correlation id, not an identifier Weir trusts: a client that sends a `traceparent` header chooses the trace id, and so the request id (W3C trace context is accepted from clients as ASP.NET Core does by default). Without a request span (tracing not configured) the id is a random trace id that matches only the log row.
 - `attempts` (header and log) = the number of upstream calls actually made; targets skipped because their circuit is open don't count. `fallback_used` = the response came from a target other than the first in the alias's list, including when the first was skipped.
 
 Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code": "..."}}`:
@@ -300,7 +301,7 @@ Decision per attempt:
 - If the client disconnects, the upstream call is cancelled. If its body was already sent, the attempt is settled at the estimate; otherwise the reservation is released. Either way with `CancellationToken.None` (§5.4, ADR-0003), and the log row is 499 / `client_disconnected` (§5.6).
 
 ### 5.6 Usage log
-Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_code, prompt_tokens, completion_tokens, estimated_tokens, usage_estimated, cost_usd (numeric, nullable), latency_ms, attempts, fallback_used, created_at`.
+Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_code, prompt_tokens, completion_tokens, estimated_tokens, usage_estimated, cost_usd (numeric, nullable), latency_ms, attempts, fallback_used, created_at, trace_id` (`varchar(32)`, nullable for rows written before v0.25; the `x-weir-request-id` of the response, §5.1).
 
 - One row per chat-completion request from an authenticated tenant, including rejected ones (400, 403, 404, 413, 429 `budget_exceeded`, 5xx). No row for unauthenticated requests (401), rate-limited requests (429 `rate_limited`), requests refused by the concurrency limit (503 `server_overloaded`, §5.3) or `/v1/models`; those are counted in metrics only.
 - Never store prompt/completion content or any key.
@@ -357,6 +358,7 @@ Integration tests: WebApplicationFactory + Testcontainers PostgreSQL + in-proces
 
 **Budget and usage log**
 5. Valid request → 200, provider body unchanged, `x-weir-*` headers present, exactly one log row, `used_tokens` = actual usage, `reserved_tokens` back to 0.
+5b. **Request id:** every `/v1/*` response, errors included, carries `x-weir-request-id` = the trace id of the request span (an incoming `traceparent`'s trace id when one is sent); the request's log row has the same `trace_id`, on the settle, release and plain-insert paths. Health responses don't carry it.
 6. Budget exhausted → 429 `budget_exceeded` with `Retry-After`; the fake provider received no call.
 7. A single request whose estimate exceeds the daily limit → 400 `invalid_request`.
 8. **Concurrency** (real PostgreSQL): the budget fits exactly N requests at the estimate (computed with the app's own estimator); the fake returns usage equal to the estimate; fire 10×N requests in parallel → exactly N succeed, the rest get 429 `budget_exceeded`, `used_tokens` = N × estimate, `reserved_tokens` = 0. The same holds when the burst is the day's first traffic and no `daily_usage` row exists yet.

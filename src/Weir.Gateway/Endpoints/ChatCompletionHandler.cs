@@ -71,7 +71,8 @@ public sealed partial class ChatCompletionHandler(
     {
         ArgumentNullException.ThrowIfNull(context);
         var tenant = context.GetTenant();
-        var call = new Call(tenant.Id, tenant.Name, timeProvider.GetTimestamp(), context.Features.Get<RequestOutcome>());
+        var call = new Call(
+            tenant.Id, tenant.Name, timeProvider.GetTimestamp(), context.Features.Get<RequestOutcome>(), context.GetRequestId());
         var aborted = context.RequestAborted;
 
         var limit = options.Value.MaxRequestBodyBytes;
@@ -608,6 +609,7 @@ public sealed partial class ChatCompletionHandler(
             LatencyMs = (int)Math.Min(int.MaxValue, timeProvider.GetElapsedTime(call.StartedAt).TotalMilliseconds),
             Attempts = call.Attempts,
             FallbackUsed = call.FallbackUsed,
+            TraceId = call.TraceId,
         };
     }
 
@@ -628,8 +630,10 @@ public sealed partial class ChatCompletionHandler(
     }
 
     /// <summary>What the log row needs to know about the request so far.</summary>
-    private sealed class Call(Guid tenantId, string tenantName, long startedAt, RequestOutcome? outcome)
+    private sealed class Call(Guid tenantId, string tenantName, long startedAt, RequestOutcome? outcome, string? traceId)
     {
+        public string? TraceId { get; } = traceId;
+
         public Guid TenantId { get; } = tenantId;
 
         public string TenantName { get; } = tenantName;

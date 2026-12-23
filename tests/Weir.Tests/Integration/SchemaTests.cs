@@ -15,7 +15,7 @@ public sealed class SchemaTests(PostgresFixture postgres)
     [InlineData(
         "request_log",
         "id,tenant_id,alias,provider,model,status_code,error_code,prompt_tokens,completion_tokens,estimated_tokens,"
-        + "usage_estimated,cost_usd,latency_ms,attempts,fallback_used,created_at")]
+        + "usage_estimated,cost_usd,latency_ms,attempts,fallback_used,created_at,trace_id")]
     public async Task Migrations_create_the_tables_and_columns_named_in_the_spec(string table, string expectedColumns)
     {
         var connectionString = await postgres.CreateMigratedDatabaseAsync(CancellationToken);

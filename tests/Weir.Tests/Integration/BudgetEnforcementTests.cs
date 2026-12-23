@@ -103,8 +103,12 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         using var response = await gateway.PostAsync();
 
         await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadGateway, "api_error", "upstream_invalid_response");
-        // Weir's own error, not a provider response: no x-weir-* headers (SPEC §5.1).
-        Assert.DoesNotContain(response.Headers, header => header.Key.StartsWith("x-weir-", StringComparison.OrdinalIgnoreCase));
+        // Weir's own error, not a provider response: none of the provider x-weir-* headers, only the request id that
+        // every /v1/* response carries (SPEC §5.1).
+        Assert.Equal(
+            ["x-weir-request-id"],
+            response.Headers.Where(header => header.Key.StartsWith("x-weir-", StringComparison.OrdinalIgnoreCase))
+                .Select(header => header.Key.ToLowerInvariant()));
         Assert.Single(primary.Requests);
         Assert.Empty(secondary.Requests); // "fast" has a secondary, but the provider already did the work
         Assert.Equal((estimate, 0), await gateway.UsageAsync());

@@ -43,4 +43,7 @@ public sealed class RequestLog
     public bool FallbackUsed { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }
+
+    /// <summary>The request's W3C trace id, also sent as <c>x-weir-request-id</c> (SPEC §5.1, §5.6).</summary>
+    public string? TraceId { get; set; }
 }
