@@ -129,6 +129,9 @@ namespace Weir.Gateway.Data.Migrations
                     b.HasKey("Id")
                         .HasName("pk_request_log");
 
+                    b.HasIndex("TraceId")
+                        .HasDatabaseName("ix_request_log_trace_id");
+
                     b.HasIndex("TenantId", "CreatedAt")
                         .HasDatabaseName("ix_request_log_tenant_id_created_at");
 

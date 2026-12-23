@@ -84,6 +84,9 @@ public sealed class BudgetGateway(
 
     public IServiceProvider Services => app.Services;
 
+    /// <summary>A client of the same gateway that sends another key, e.g. the admin key.</summary>
+    public HttpClient ClientWithKey(string key) => AuthenticationTests.ClientWithKey(app, key);
+
     public Task<HttpResponseMessage> PostAsync(string body = RequestBody, CancellationToken? cancellationToken = null) =>
         client.PostAsync(
             "/v1/chat/completions",
