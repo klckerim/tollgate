@@ -16,7 +16,8 @@ public readonly record struct TokenEstimate(long PromptTokens, long CompletionTo
 /// <summary>
 /// Estimates a chat completion's token use: prompt tokens counted locally with <c>o200k_base</c> over the text content
 /// of all messages (plus the names and arguments of earlier tool calls), plus the UTF-8 byte length of the JSON of
-/// <c>tools</c>, the legacy <c>functions</c>, <c>response_format</c> and every content part that isn't text, plus the completion budget
+/// <c>tools</c>, the legacy <c>functions</c>, the legacy <c>function_call</c> of earlier assistant messages,
+/// <c>response_format</c> and every content part that isn't text, plus the completion budget
 /// (<c>max_completion_tokens</c> ?? <c>max_tokens</c> ?? <c>DefaultCompletionReserve</c>) × <c>n</c> (SPEC §5.1, §5.4).
 /// </summary>
 /// <remarks>
@@ -131,6 +132,9 @@ public sealed class TokenEstimator
                         }
                     }
                 }
+
+                // The deprecated single function call of an earlier assistant message: counted by size, like `functions`.
+                tokens += JsonByteCount(message["function_call"]);
             }
 
             return tokens;

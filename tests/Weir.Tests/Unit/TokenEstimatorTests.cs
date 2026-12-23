@@ -61,6 +61,27 @@ public sealed class TokenEstimatorTests
         Assert.Equal(2 + 4 + 1 + 2 + """{"city":"Ankara"}""".Length, estimate.PromptTokens);
     }
 
+    [Fact]
+    public void Legacy_function_call_in_earlier_messages_adds_the_utf8_byte_length_of_its_compact_json()
+    {
+        // The deprecated single `function_call` on an assistant message (name + arguments) is sent back to the model as
+        // prompt, like `tool_calls`; counted like the legacy `functions`, by size.
+        const string FunctionCall = """{"name":"hava_durumu","arguments":"{\"city\":\"İstanbul\"}"}""";
+        var body = Body($$"""
+            {"messages":[
+              {"role":"user","content":"hello world"},
+              {"role":"assistant","content":null,"function_call": {{JsonNode.Parse(FunctionCall)!.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true })}}},
+              {"role":"function","name":"hava_durumu","content":"hello world"},
+              {"role":"assistant","content":null,"function_call":null}
+            ]}
+            """);
+
+        var estimate = _estimator.Estimate(body);
+
+        // The escaped quotes inside "arguments" stay escaped in the compact JSON: \" is 2 bytes, as the client sent it.
+        Assert.Equal(2 + 2 + Encoding.UTF8.GetByteCount(FunctionCall), estimate.PromptTokens);
+    }
+
     [Theory]
     [InlineData("<|endoftext|>")]
     [InlineData("<|endofprompt|>")]
