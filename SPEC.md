@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.26 · Owner: Kerim · Last updated: 2026-12-24
+Status: Draft v0.27 · Owner: Kerim · Last updated: 2026-12-24
 
 ---
 
@@ -507,7 +507,7 @@ Why: the local demo (`scripts/demo.sh`) showed that matching terminal output, tr
 - **Live view by polling**: the requests table and the tenant panel refresh every 2 s while the browser tab is visible (Page Visibility API), and stop while it is hidden. No SSE or WebSocket.
 
 ### 14.3 Admin authentication
-- `Weir:Admin:ApiKey`. Unset or empty → `/admin/*` is not mapped (404) and no admin scheme is registered. Set → at least 32 characters without surrounding whitespace, otherwise startup fails. The AppHost generates it once and keeps it in its secrets, like the database password and the mock control token.
+- `Weir:Admin:ApiKey`. Unset or empty → no admin route, scheme or policy exists and `/admin` and everything below it answer 404 (an anonymous catch-all; otherwise the fallback policy would answer 401 as for any unknown path). Set → at least 32 characters without surrounding whitespace, otherwise startup fails. The AppHost generates it once and keeps it in its secrets, like the database password and the mock control token.
 - Sent as `Authorization: Bearer <admin key>`. A separate authentication scheme (`AdminKey`) with its own policy on the `/admin` group. Comparison: SHA-256 of both sides, then `CryptographicOperations.FixedTimeEquals`. The key and its hash are never logged.
 - The admin key is not a tenant key and a tenant key is not an admin key: the tenant handler only runs on `/v1/*`, the admin handler only on `/admin/*`.
 - `/admin/*` stays out of everything metered on `/v1`: no per-IP or per-tenant rate limit, no concurrency slot, no budget, no `request_log` row, not counted in `weir.requests`. ASP.NET Core's request span is still traced.
@@ -519,7 +519,7 @@ JSON, camelCase. Read-only, except the chaos switch, which changes MockProvider'
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/admin/info` | `{ dashboardUrl, chaosEnabled }`. `dashboardUrl` = `Weir:Admin:DashboardUrl` (set by the AppHost; null if unknown) |
+| GET | `/admin/info` | `{ dashboardUrl, chaosEnabled }`. `dashboardUrl` = `Weir:Admin:DashboardUrl` (set by the AppHost; null if unknown; an absolute http(s) URL, otherwise startup fails, because the Console turns it into links) |
 | GET | `/admin/requests` | `request_log` rows, newest first (by `id`), joined with the tenant's name. Query: `tenantId` (uuid), `outcome`, `traceId`, `before` (an `id`; keyset pagination), `limit` (1–200, default 50). Response: `{ items, nextBefore }` (`nextBefore` null on the last page) |
 | GET | `/admin/tenants` | Every tenant, active or not: `id, name, keyPrefix, isActive, rpmLimit, dailyTokenLimit, allowedAliases, day, usedTokens, reservedTokens, remainingTokens`. `day` is today's UTC date from the gateway's `TimeProvider`; no `daily_usage` row → 0 used, 0 reserved. `remainingTokens` = max(0, limit − used − reserved), as in `x-weir-budget-remaining` |
 | GET | `/admin/chaos/mode` | Current mode of every configured MockProvider: `{ targets: [{ target, mode }] }`; a target that doesn't answer is listed with `mode: null` |

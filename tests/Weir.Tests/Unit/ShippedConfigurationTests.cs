@@ -23,6 +23,14 @@ public sealed class ShippedConfigurationTests
     }
 
     [Fact]
+    public void Shipped_configuration_leaves_admin_off()
+    {
+        // SPEC §14.1: in production /admin doesn't exist unless the operator sets the key.
+        Assert.True(string.IsNullOrEmpty(Configuration["Weir:Admin:ApiKey"]));
+        Assert.Empty(Configuration.GetSection("Weir:Admin:MockControl:Targets").GetChildren());
+    }
+
+    [Fact]
     public void Every_shipped_alias_target_has_a_price()
     {
         var unpriced = Shipped.Aliases.Values.SelectMany(targets => targets)

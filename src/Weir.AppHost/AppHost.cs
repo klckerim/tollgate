@@ -27,6 +27,14 @@ var mockProvider = builder.AddDotnetProject("mockprovider", "../Weir.MockProvide
     .WithEnvironment("MockProvider__ControlToken", mockControlToken)
     .WithHttpHealthCheck("/health/live");
 
+// Admin key for /admin and the Console (SPEC §14.3), generated once and kept like the other secrets
+// (`aspire secret get Parameters:admin-api-key`). Production leaves it unset, so /admin doesn't exist there.
+var adminApiKey = builder.AddParameter(
+    "admin-api-key",
+    new GenerateParameterDefault { MinLength = 32, Special = false },
+    secret: true,
+    persist: true);
+
 // The gateway has no service discovery: it gets MockProvider's address as the `mock` provider's BaseUrl, which
 // overrides the localhost default in its appsettings.Development.json.
 var gateway = builder.AddDotnetProject("gateway", "../Weir.Gateway/Weir.Gateway.csproj")
@@ -34,6 +42,7 @@ var gateway = builder.AddDotnetProject("gateway", "../Weir.Gateway/Weir.Gateway.
     .WaitFor(database)
     .WithEnvironment("Weir__Providers__mock__BaseUrl", ReferenceExpression.Create($"{mockProvider.GetEndpoint("http")}/v1"))
     .WaitFor(mockProvider)
+    .WithEnvironment("Weir__Admin__ApiKey", adminApiKey)
     .WithHttpHealthCheck("/health/ready");
 
 // k6 only (load/README.md): every k6 request comes from one address, so the per-IP limiter would answer 429 long

@@ -32,7 +32,7 @@ public sealed partial class ApiKeyAuthenticationHandler(
             return AuthenticateResult.NoResult();
         }
 
-        if (!TryGetBearerToken(Request.Headers.Authorization.ToString(), out var key))
+        if (!BearerToken.TryGet(Request.Headers.Authorization.ToString(), out var key))
         {
             return AuthenticateResult.NoResult();
         }
@@ -81,19 +81,6 @@ public sealed partial class ApiKeyAuthenticationHandler(
         return OpenAiErrors.WriteAsync(
             Context, StatusCodes.Status401Unauthorized, "authentication_error", "invalid_api_key",
             "Missing, invalid or inactive API key. Send it as 'Authorization: Bearer <key>'.");
-    }
-
-    private static bool TryGetBearerToken(string header, out string token)
-    {
-        const string Prefix = "Bearer ";
-        if (header.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
-        {
-            token = header[Prefix.Length..].Trim();
-            return token.Length > 0;
-        }
-
-        token = string.Empty;
-        return false;
     }
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Tenant lookup failed: database unavailable")]
