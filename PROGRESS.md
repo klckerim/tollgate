@@ -160,7 +160,7 @@ Done:
 
 Next, in this order (decisions already made by the user):
 - 6. k6: warm-up phase, p95 < 30 ms as a k6 threshold; short look at the 83 ms spikes, note if no cause found.
-- 7. Two fake clocks: move tests off `Infrastructure/FakeTimeProvider` to the official one and delete ours if reasonable; otherwise write down why. Note: `BudgetGateway` defaults to the hand-written one, whose timers are real.
+- 7. ✅ Two fake clocks: every test that moves time now uses the official `FakeTimeProvider` (the `ManualClock` alias is gone). The hand-written class stays, renamed `FixedDateClock` (fixed date, real timers, no `Advance`), as `BudgetGateway`'s default: with the official one as default, at least 9 tests that let a short attempt timeout fire on its own hung (timers fire only on `Advance`). Reason in CLAUDE.md, Testing.
 - 8a. Estimator: count legacy `functions` like `tools` (UTF-8 bytes), with a test.
 - 8b. Memory: global concurrent-request limit on `/v1/chat/completions` (config, suggested 32) → 503 + `Retry-After`, OpenAI error shape, no log row, a metric, applied before the reservation; `MaxResponseBodyBytes` default 16 → 4 MiB with the reason in the SPEC; §12: remaining risk = limit × `MaxResponseBodyBytes` vs instance RAM (~512 MB on Render free).
 - Then wrap up and stop; the demo script (roadmap item 2) is the session after.

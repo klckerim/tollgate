@@ -8,9 +8,9 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using Weir.MockProvider;
 using Weir.Tests.Infrastructure;
-using ManualClock = Microsoft.Extensions.Time.Testing.FakeTimeProvider;
 
 namespace Weir.Tests.Integration;
 
@@ -29,7 +29,7 @@ public sealed class MockProviderTests
     [Fact]
     public async Task Mock_ok_returns_deterministic_completion_with_usage()
     {
-        var clock = new ManualClock(new DateTimeOffset(2026, 12, 22, 10, 0, 0, TimeSpan.Zero));
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 22, 10, 0, 0, TimeSpan.Zero));
         await using var mock = Start(clock: clock);
         using var client = mock.CreateClient();
 
@@ -128,7 +128,7 @@ public sealed class MockProviderTests
     [Fact]
     public async Task Mock_hang_mode_ends_when_client_cancels()
     {
-        var clock = new ManualClock();
+        var clock = new FakeTimeProvider();
         var probe = new CompletionProbe();
         await using var mock = Start(clock: clock, probe: probe);
         using var client = mock.CreateClient();
@@ -367,7 +367,7 @@ public sealed class MockProviderTests
     }
 
     /// <summary>A manual clock that signals when a timer with the given due time is created (the slow-mode delay).</summary>
-    private sealed class SignallingClock(TimeSpan delay) : ManualClock
+    private sealed class SignallingClock(TimeSpan delay) : FakeTimeProvider
     {
         private readonly TaskCompletionSource _delayStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
 

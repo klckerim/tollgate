@@ -78,7 +78,8 @@ Read these before working:
 - Budget tests, especially concurrency (criterion 8) and day rollover (criterion 9), run against real PostgreSQL. Never an in-memory database.
 - Tests set small timeouts and breaker thresholds through configuration; no test should wait more than a few seconds.
 - Flaky tests are bugs: fix the root cause, never retry or skip.
-- A test that needs a timer to fire in a given phase (attempt timeout, overall deadline) drives the gateway's clock: `Microsoft.Extensions.Time.Testing.FakeTimeProvider` passed as `clock:`, wait until the fake provider has the call, then `Advance`. Never a real-time window. The hand-written `Infrastructure/FakeTimeProvider` only fixes the date; its timers are real.
+- A test that needs a timer to fire in a given phase (attempt timeout, overall deadline) drives the gateway's clock: `Microsoft.Extensions.Time.Testing.FakeTimeProvider` passed as `clock:`, wait until the fake provider has the call, then `Advance`. Never a real-time window. Every test that moves time uses that same `FakeTimeProvider`.
+  - Exception: `Infrastructure/FixedDateClock`, `BudgetGateway`'s default, fixes the date but keeps real timers. Tests that let one short timeout fire on its own (e.g. `Primary_timeout_before_the_body_was_sent_releases_and_the_secondary_serves`) rely on it: with `FakeTimeProvider` as the default their timers never fire and they hang. Driving each of them would mean rewriting at least 9 tests (the ones that hung before the run was cut off) for no gain, since no phase race decides their outcome.
 - Unit tests for pure logic: estimator, key hashing, pricing, the fallback decision table.
 
 ## Definition of done (every step)

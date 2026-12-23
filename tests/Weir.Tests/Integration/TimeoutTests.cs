@@ -1,14 +1,14 @@
 using System.Diagnostics;
 using System.Net;
+using Microsoft.Extensions.Time.Testing;
 using Weir.Tests.Infrastructure;
-using ManualClock = Microsoft.Extensions.Time.Testing.FakeTimeProvider;
 
 namespace Weir.Tests.Integration;
 
 /// <summary>
 /// Per-attempt timeout and overall deadline (SPEC §5.5) with the billing rules of ADR-0003: acceptance criteria 12
 /// (timeout), 12b and 15 (timed-out targets). Small timeouts from configuration keep every test under a few seconds.
-/// The overall-deadline tests drive the gateway's timers with a <see cref="ManualClock"/>: each step waits until a
+/// The overall-deadline tests drive the gateway's timers with a <see cref="FakeTimeProvider"/>: each step waits until a
 /// fake provider has the call, then advances time, so no real-time window decides which phase the deadline hits.
 /// </summary>
 public sealed class TimeoutTests(PostgresFixture postgres)
@@ -108,7 +108,7 @@ public sealed class TimeoutTests(PostgresFixture postgres)
     public async Task Overall_deadline_ends_the_request_with_502_and_settles_the_attempt_in_flight_once_sent()
     {
         // The primary times out at 0.4 s (billed); the deadline cuts the secondary at 0.7 s, after its body was sent.
-        var clock = new ManualClock(BudgetGateway.Now);
+        var clock = new FakeTimeProvider(BudgetGateway.Now);
         var (primaryCalled, secondaryCalled) = (Signal(), Signal());
         var primary = new FakeProvider().Hang(primaryCalled);
         var secondary = new FakeProvider().Hang(secondaryCalled);
@@ -139,7 +139,7 @@ public sealed class TimeoutTests(PostgresFixture postgres)
     public async Task Overall_deadline_before_the_body_was_sent_releases_that_attempt()
     {
         // The deadline cuts the secondary before its body went out: only the billed primary counts.
-        var clock = new ManualClock(BudgetGateway.Now);
+        var clock = new FakeTimeProvider(BudgetGateway.Now);
         var (primaryCalled, secondaryCalled) = (Signal(), Signal());
         var primary = new FakeProvider().Hang(primaryCalled);
         var secondary = new FakeProvider().WithoutReadingBody().Hang(secondaryCalled);
@@ -165,7 +165,7 @@ public sealed class TimeoutTests(PostgresFixture postgres)
     public async Task Overall_deadline_that_expires_between_attempts_stops_before_the_next_target()
     {
         // The billed primary's settle waits for a row lock until the deadline has passed; then no target is left to try.
-        var clock = new ManualClock(BudgetGateway.Now);
+        var clock = new FakeTimeProvider(BudgetGateway.Now);
         var called = Signal();
         var primary = new FakeProvider().Hang(called);
         var secondary = new FakeProvider().RespondWith(HttpStatusCode.OK, CompletionBody);

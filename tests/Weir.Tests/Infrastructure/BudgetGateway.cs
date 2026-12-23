@@ -68,7 +68,7 @@ public sealed class BudgetGateway(
         var app = new WeirAppFactory(
             appConnectionString,
             settings ?? Settings(),
-            clock ?? new FakeTimeProvider(Now),
+            clock ?? new FixedDateClock(Now),
             // A null primary keeps the real SocketsHttpHandler, for tests against a loopback server.
             primary is null
                 ? new Dictionary<string, FakeProvider> { ["secondary"] = secondary ?? new FakeProvider() }
