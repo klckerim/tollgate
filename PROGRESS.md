@@ -189,7 +189,7 @@ Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `
 - **(2026-12-23) GNU `timeout` doesn't exist on this machine** (macOS): use `perl -e 'alarm N; exec @ARGV' …`. An earlier "mutation check" with `timeout` silently didn't run; it was redone properly.
 - ~~(step 9) MockProvider hardening~~ → decided: before the v1 public deploy (see "Decided, not yet implemented").
 - ~~(step 9) Fallback against MockProvider~~ → closed by the `demo-fallback` alias (mock → real secondary), SPEC v0.11.
-- **(step 9) k6 tail:** with a Release gateway the 200 req/s p99 is 6.4 ms (Debug 37 ms), so most of the tail was the Debug build. Still open: 83 ms max spikes with a warm gateway (pool queueing or GC?), no warm-up phase in the script, and the 30 ms budget is checked by `run-overhead.sh` from `summary.json`, not by a k6 threshold.
+- ~~(step 9) k6 tail~~ → cleanup item 6: warm-up phase, gateway p95 < 30 ms as a k6 threshold; the 45–83 ms single spikes have no cause found (written down in `load/README.md`).
 - **(step 9) Release under the AppHost:** the Aspire CLI can't run Release builds, so the k6 method starts the gateway by hand. Fine for now; revisit if measurements become routine (e.g. a script that starts the Release gateway with the AppHost's settings).
 
 The step 8 items below were reviewed and accepted by the user on 2026-12-22; they stay listed as known trade-offs.
