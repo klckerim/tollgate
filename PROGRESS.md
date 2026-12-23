@@ -1,6 +1,8 @@
 # Progress
 
 ## Last session
+2026-12-23 (4) — **Pre-deploy cleanup closed.** Legacy `function_call` counted (`b26d4c1`); tenant `k6-12149` deactivated in the local AppHost DB; docs-only commits may skip local verify (`1ff00d4`, CLAUDE.md); 8b global concurrency limit + 4 MiB response cap (`517879a`, SPEC v0.21), code-reviewer and security-reviewer run before commit (no blockers). `verify.sh full` green, 555/555.
+
 2026-12-23 (3) — Connect hang closed (`0f788d9`; dns-check was not a clean "ok" after the switch to 1.1.1.1, see the closing note). Cleanup items 6 (`25080b6`), 7 (`bbd6481`) and 8a (`fea6f48`) done; stopped at ~50 % context before 8b. `verify.sh full` green after each item, 547/547.
 
 2026-12-23 (2) — Cold-connect hang solved (cause: this machine's DNS, not the gateway) and cleanup items 4–5 done; stopped at ~50 % context before item 6. `verify.sh full` green, 546/546, four runs, no flaky test seen.
@@ -138,7 +140,7 @@ Previous: 2026-12-22 (2) — Follow-ups before step 10. Development-only `demo-f
 - If flash-lite stays flaky after step 6, consider `gemini-3.5-flash-lite` (Stable, $0.30 / $2.50, not smoke-tested yet) as `fast`'s secondary.
 
 ## SPEC v0.4 (approved by the user, 2026-12-21)
-- `TenantCache:LookupTimeoutSeconds` (2 s), `MaxResponseBodyBytes` (16 MiB), https for providers with a key (loopback excepted) and the Development-only `mock` alias are now in SPEC §5.1 / §5.2 / §5.5.
+- `TenantCache:LookupTimeoutSeconds` (2 s), `MaxResponseBodyBytes` (16 MiB then; 4 MiB since SPEC v0.21), https for providers with a key (loopback excepted) and the Development-only `mock` alias are now in SPEC §5.1 / §5.2 / §5.5.
 - Per-IP limiter moved from v1 to v0 (step 7.2, AC 16b), with forwarded headers off by default, `ForwardLimit` = 1 and an explicit `KnownNetworks` list (startup fails if enabled and empty). Production on Container Apps trusts `0.0.0.0/0` + `::/0` explicitly because only the ingress can reach the container; checked after the first deploy with spoofed `X-Forwarded-For` values (SPEC §9).
 - Closed in 6.2: headers are read first and the body read is capped by Weir, so an oversized 2xx is `upstream_invalid_response`.
 
@@ -165,15 +167,14 @@ Next, in this order (decisions already made by the user):
 - 7. ✅ Two fake clocks: every test that moves time now uses the official `FakeTimeProvider` (the `ManualClock` alias is gone). The hand-written class stays, renamed `FixedDateClock` (fixed date, real timers, no `Advance`), as `BudgetGateway`'s default: with the official one as default, at least 9 tests that let a short attempt timeout fire on its own hung (timers fire only on `Advance`). Reason in CLAUDE.md, Testing.
 - 8a. ✅ Estimator: legacy `functions` counts like `tools` (UTF-8 bytes of compact JSON), test written red first. SPEC v0.19 §5.4.
 - 8a+. ✅ Legacy `function_call` of earlier assistant messages counts like `functions` (UTF-8 bytes of its compact JSON; user decision 2026-12-23, closes the open question), test written red first. SPEC v0.20 §5.4.
-- 8b. Memory: global concurrent-request limit on `/v1/chat/completions` (config, suggested 32) → 503 + `Retry-After`, OpenAI error shape, no log row, a metric, applied before the reservation; `MaxResponseBodyBytes` default 16 → 4 MiB with the reason in the SPEC; §12: remaining risk = limit × `MaxResponseBodyBytes` vs instance RAM (~512 MB on Render free).
-- Then wrap up; the demo script (roadmap item 2) is the session after 8b.
-- Before committing 8b (a feature touching input handling): run `code-reviewer` and `security-reviewer`.
+- 8b. ✅ `517879a` Global concurrency limit on `/v1/chat/completions` (`Weir:ConcurrencyLimit:MaxRequests` 32, `ConcurrencyLimiter`, no queue): middleware after the tenant limiter, before the body read and the reservation, slot held until the response is written; over it → 503 `server_overloaded`, `Retry-After: 1`, no log row, `weir.requests` outcome. `MaxResponseBodyBytes` 16 → 4 MiB (reason in §5.1). AC 16c, 6 tests, two mutation checks (middleware removed → red; lease never released → red). §12 memory note uses measured numbers (see open questions).
+- **Cleanup list (roadmap item 1) is closed.** Next: local acceptance demo (roadmap item 2).
 
 Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `main` (dispatch and schedule), so `audit` mode works on a runner.
 
 ## Next step
 - Before a demo on a new network: `dotnet run scripts/dns-check.cs` (`docs/troubleshooting.md`).
-- **Cleanup item 8b** (above): global concurrent-request limit, `MaxResponseBodyBytes` 4 MiB, §12 note; run `code-reviewer` + `security-reviewer` before committing. Then the local acceptance demo (`scripts/demo.sh` + `docs/DEMO.md`) in its own session.
+- **Roadmap item 2 — local acceptance demo:** `scripts/demo.sh` + `docs/DEMO.md`, in its own session. Decide the 8b open questions below before the deploy step (they don't block the local demo).
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
 1. Scaffold — 1.1 repo plumbing + Gateway + Tests + `/health/live` (+ `UserSecretsId`) · 1.2 ServiceDefaults without the standard resilience handler · 1.3 CI workflow (AC 17)
@@ -188,6 +189,11 @@ Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `
 10. Delivery (last, after the demo and the Console; target per ADR-0005) — 10.1 Dockerfile · 10.2 deploy workflow, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
+- **(2026-12-23, 8b review + measurement) Request-side memory is unbounded per request.** The body is parsed into a `JsonNode` tree; a 4 MiB body of tiny values retains ~196 MiB (2 M zeros), ~284 MiB (1.4 M empty objects), ~89 MiB (123 k small messages) — measured with a standalone script, .NET 10. Two or three such requests can exhaust a 512 MB instance regardless of the concurrency limit; any tenant key can send them. Options: cap message / array element counts before building the tree (400), lower `MaxRequestBodyBytes`, or parse without a node tree. Recommendation: element cap (cheap, keeps the code shape). Decide before deploy (ADR-0005, Render free 512 MB).
+- **(2026-12-23, 8b review, MEDIUM ×2) Slot starvation.** Slots are taken before the body read, which has no deadline (Kestrel min 240 B/s → a 4 MiB upload can take hours): one tenant with 32 slow uploads, or 32 requests hanging upstream, refuses every other tenant with 503. Options: a body-read deadline (e.g. `Weir:Timeouts:BodyReadSeconds` ~10–15 s → 408) and/or a per-tenant share of the slots. Recommendation: the body-read deadline first (closes the cheap attack); per-tenant share when tenants are many. Written in SPEC §12.
+- (2026-12-23, 8b review, LOW) No metric shows who holds the slots (an in-flight gauge / per-tenant in-flight count); `server_overloaded` is counted under the refused tenant. A refused request has spent an RPM token; `Retry-After` is a fixed 1 s (no jitter). Accepted for v0 (§5.3); revisit with the Console.
+- (2026-12-23, 8b review, LOW) The limit is opt-in per endpoint (metadata); a future body-reading `/v1` route would be unlimited unless marked.
+- (2026-12-23) Local AppHost DB: `k6-release-1797904835` is still active (only `k6-12149` was asked for).
 - **(2026-12-23) One unidentified test failure:** the first `verify.sh full` after the ConnectTimeout change reported 1 failed of 542; the output was cut by `tail`, so the test is unknown. 19 reruns (suite and full verify) were green. Treat as a flaky test until found: always save `verify.sh` output to a file. CI on push is a further sample.
 - **(2026-12-23) GNU `timeout` doesn't exist on this machine** (macOS): use `perl -e 'alarm N; exec @ARGV' …`. An earlier "mutation check" with `timeout` silently didn't run; it was redone properly.
 - ~~(step 9) MockProvider hardening~~ → decided: before the v1 public deploy (see "Decided, not yet implemented").
@@ -201,7 +207,7 @@ The step 8 items below were reviewed and accepted by the user on 2026-12-22; the
 - (step 8) `weir.tenant` is the tenant's name; revisit if tenants become many (cardinality / ingestion cost).
 - (code review nit, step 7) A future anonymous `/v1` route would skip the tenant limiter silently (it needs an `AuthenticatedTenant`); today the fallback policy makes every route authenticated.
 - Step 10 (deploy), from step 7: forwarded-headers env vars must be indexed (`…KnownNetworks__0`); `ASPNETCORE_FORWARDEDHEADERS_ENABLED` must not be set (SPEC §9).
-- (security, LOW, from the step 6 review) Up to `MaxResponseBodyBytes` (16 MiB) ×2–3 transient memory per in-flight request and no cap on concurrent upstream calls until step 7; consider `MaxConnectionsPerServer` or a smaller default.
+- ~~(security, LOW, step 6) response memory × no concurrency cap~~ → closed by 8b (`517879a`): 32 in flight, 4 MiB response cap. The request side is a new open question above.
 - **From the 5.3 security review, still open:** (c) LOW: no per-tenant concurrency/RPM limit until step 7, and every rejection costs a JSON parse + a log insert. Also not counted by the estimator: legacy `functions` (only `tools`, `response_format` and non-text parts were decided). (a) and (b) were decided → ADR-0003 and the estimator rule.
 - **5.3 trade-off (from code review, kept):** when the DB is down, the 503 still tries its plain log insert, so it can take reserve timeout + log timeout (~10 s). SPEC §5.6 asks for the insert; revisit if it matters.
 - Inject a completion limit when the client sends none? v0: no (SPEC §13); revisit with `estimated_tokens` data.
