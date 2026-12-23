@@ -78,7 +78,7 @@ public sealed class TokenEstimatorTests
     [InlineData("""{"messages":"not an array"}""")]
     [InlineData("""{"messages":[42, "text", ["nested"], null, {"role":"user"}, {"content":null}]}""")]
     [InlineData("""{"messages":[{"content":[{"type":"text"}, {"type":"text","text":null}, null]}]}""")]
-    [InlineData("""{"messages":[{"role":"user","content":"hello world"}],"tools":null,"response_format":null}""", 2)]
+    [InlineData("""{"messages":[{"role":"user","content":"hello world"}],"tools":null,"response_format":null,"functions":null}""", 2)]
     [InlineData("""{}""")]
     public void Malformed_messages_count_as_no_prompt_tokens_without_throwing(string json, long expected = 0)
     {
@@ -137,6 +137,24 @@ public sealed class TokenEstimatorTests
         var estimate = _estimator.Estimate(body);
 
         Assert.Equal(2 + Encoding.UTF8.GetByteCount(Tools) + Encoding.UTF8.GetByteCount(ResponseFormat), estimate.PromptTokens);
+    }
+
+    [Fact]
+    public void Legacy_functions_add_the_utf8_byte_length_of_their_compact_json_like_tools()
+    {
+        // The deprecated `functions` field carries the same schemas as `tools`, and providers that still accept it bill
+        // it as prompt: it must not be free.
+        const string Functions = """[{"name":"hava_durumu","description":"İstanbul'da bugün hava nasıl?","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}]""";
+        var body = Body($$"""
+            {
+              "messages": [{"role":"user","content":"hello world"}],
+              "functions": {{JsonNode.Parse(Functions)!.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true })}}
+            }
+            """);
+
+        var estimate = _estimator.Estimate(body);
+
+        Assert.Equal(2 + Encoding.UTF8.GetByteCount(Functions), estimate.PromptTokens);
     }
 
     [Fact]

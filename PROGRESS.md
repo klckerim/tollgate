@@ -161,7 +161,7 @@ Done:
 Next, in this order (decisions already made by the user):
 - 6. k6: warm-up phase, p95 < 30 ms as a k6 threshold; short look at the 83 ms spikes, note if no cause found.
 - 7. ✅ Two fake clocks: every test that moves time now uses the official `FakeTimeProvider` (the `ManualClock` alias is gone). The hand-written class stays, renamed `FixedDateClock` (fixed date, real timers, no `Advance`), as `BudgetGateway`'s default: with the official one as default, at least 9 tests that let a short attempt timeout fire on its own hung (timers fire only on `Advance`). Reason in CLAUDE.md, Testing.
-- 8a. Estimator: count legacy `functions` like `tools` (UTF-8 bytes), with a test.
+- 8a. ✅ Estimator: legacy `functions` counts like `tools` (UTF-8 bytes of compact JSON), test written red first. SPEC v0.19 §5.4.
 - 8b. Memory: global concurrent-request limit on `/v1/chat/completions` (config, suggested 32) → 503 + `Retry-After`, OpenAI error shape, no log row, a metric, applied before the reservation; `MaxResponseBodyBytes` default 16 → 4 MiB with the reason in the SPEC; §12: remaining risk = limit × `MaxResponseBodyBytes` vs instance RAM (~512 MB on Render free).
 - Then wrap up and stop; the demo script (roadmap item 2) is the session after.
 - Before committing 8b (a feature touching input handling): run `code-reviewer` and `security-reviewer`.
@@ -185,6 +185,7 @@ Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `
 10. Delivery (last, after the demo and the Console; target per ADR-0005) — 10.1 Dockerfile · 10.2 deploy workflow, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
+- **(2026-12-23, found in 8a) Legacy `function_call` in earlier assistant messages** (name + arguments) is not counted by the estimator; `tool_calls` are. Same shape of gap as `functions` was; small fix (count it like a tool call). Not done: outside the approved item. Decide.
 - **(2026-12-23) One unidentified test failure:** the first `verify.sh full` after the ConnectTimeout change reported 1 failed of 542; the output was cut by `tail`, so the test is unknown. 19 reruns (suite and full verify) were green. Treat as a flaky test until found: always save `verify.sh` output to a file. CI on push is a further sample.
 - **(2026-12-23) GNU `timeout` doesn't exist on this machine** (macOS): use `perl -e 'alarm N; exec @ARGV' …`. An earlier "mutation check" with `timeout` silently didn't run; it was redone properly.
 - ~~(step 9) MockProvider hardening~~ → decided: before the v1 public deploy (see "Decided, not yet implemented").
