@@ -85,6 +85,7 @@ Read these before working:
 ## Definition of done (every step)
 - `dotnet build` with zero warnings, `dotnet test` green, `dotnet format` clean.
 - Never commit while `scripts/verify.sh full` is red, even when the failing test looks unrelated to the change: stop and ask.
+- A commit that changes only documentation (Markdown, no code, config or scripts) may skip the local `verify.sh`; CI runs it on push.
 - New behavior is covered by a test.
 - Committed with a Conventional Commit message, e.g. `feat(budget): reserve tokens atomically`.
 - SPEC or an ADR updated if the step changed a decision.
