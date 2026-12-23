@@ -1,6 +1,8 @@
 # Progress
 
 ## Last session
+2026-12-24 (3) — **Console step 3 done** (`21be6f6`, C4–C6): `Admin/AdminRequests.cs` (`GET /admin/requests`: tenant / outcome / tenant-scoped trace filters, keyset paging with `limit + 1`, fixed 18-field row, hand-parsed query → OpenAI-shaped 400 incl. repeated parameters), migration `AddRequestLogTraceIdIndex`. 21 tests (45 cases) incl. a real chat completion found by its `x-weir-request-id`. Two mutation checks (tenant filter dropped → 4 red; `Take(limit)` → 5 red). code-reviewer + security-reviewer: no blockers; added the 401 theory on `/admin/requests`, the `limit=200` boundary and a comment on keyset paging vs late commits; rest → open questions. `verify.sh full` green, 670/670.
+
 2026-12-24 (2) — PR #6 merged by the user; `vulnerable-packages.yml` dispatched on `main`: green. **Console step 2 done** (`7a76062`, C1–C3): `Admin/` (`AdminOptions` + validator, `AdminKey` scheme with SHA-256 + `FixedTimeEquals`, `Admin` policy, `GET /admin/info`), shared `Auth/BearerToken`, AppHost `admin-api-key` parameter (generated, persisted), SPEC v0.27 (§14.3 404 catch-all wording, §14.4 `DashboardUrl` must be absolute http(s)). Gotcha: `FallbackPolicy` challenges unmatched paths with the tenant scheme (401), so unset → anonymous 404 catch-all, and inside the authorized group a 404 catch-all keeps a typo'd `/admin` route from looking like a rejected admin key. code-reviewer + security-reviewer: no blockers; fixed: group 404 catch-all, half-configured chaos target not counted, `DashboardUrl` without user info, inaccurate "only the hash is kept" comment. Two mutation checks (`Matches` always true → 4 red; group catch-alls removed → 4 red). `verify.sh full` green, 625/625.
 
 2026-12-24 (1) — **PR #6 (`feat/v0` → `main`) opened**; the user merges once CI is green. Work continues on **`feat/console`**. **Weir Console planned:** SPEC v0.26 §14 (architecture, admin auth, endpoints, local fallback with `mockprovider-b`, screens, look, tests, criteria C1–C12), ADR-0006, CLAUDE.md (`Admin/` folder, approved npm packages, admin key / control token rules). No code yet.
@@ -185,7 +187,7 @@ Next, in this order (decisions already made by the user):
 Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `main` (dispatch and schedule), so `audit` mode works on a runner.
 
 ## Next step
-- **Console step 3** (SPEC §14.4, C4–C6): migration `AddRequestLogTraceIdIndex` + `GET /admin/requests` (filters, keyset paging, fixed field list, tenant-scoped trace search). code-reviewer + security-reviewer before the commit.
+- **Console step 4** (SPEC §14.4, C7): `GET /admin/tenants` + AppHost `Weir__Admin__DashboardUrl` (check first whether the AppHost can pass the dashboard URL reliably).
 - Carried from step 2's reviews: AppHost must set `Weir__Admin__DashboardUrl` (step 4, already planned; until then `/admin/info` returns `dashboardUrl: null` locally). Chaos targets get startup validation in step 5 (today `chaosEnabled` only requires a non-empty `BaseUrl` and `Token`). Admin key has a length rule only, no entropy rule; the AppHost generates it, and the production protection of `/admin` is decided at deploy (§14.1). Checked by the user (2026-12-24): the Aspire dashboard masks `Weir__Admin__ApiKey` in the gateway's environment view.
 
 ## Weir Console milestone (roadmap item 3) — plan approved 2026-12-24
@@ -195,7 +197,7 @@ User's decisions: admin key pasted by the operator (`sessionStorage`); e2e smoke
 |---|---|---|---|
 | 1 | SPEC §14, ADR-0006, CLAUDE.md | — | ✅ |
 | 2 | `Admin/`: options, `AdminKey` scheme, `/admin/info`, AppHost admin key | C1–C3 | ✅ `7a76062` |
-| 3 | `request_log(trace_id)` index + `GET /admin/requests` | C4–C6 | |
+| 3 | `request_log(trace_id)` index + `GET /admin/requests` | C4–C6 | ✅ `21be6f6` |
 | 4 | `GET /admin/tenants`, AppHost `DashboardUrl` | C7 | |
 | 5 | Chaos proxy, `mockprovider-b`, `mock-b`, `local-fallback` | C8 | |
 | 6 | `src/Weir.Console` scaffold, AppHost Vite app, verify.sh + CI Node, key screen | C11 | |
@@ -230,6 +232,9 @@ Risk to check in step 4: whether the AppHost can pass the dashboard URL reliably
 10. Delivery (last, after the demo and the Console; target per ADR-0005) — 10.1 Dockerfile · 10.2 deploy workflow, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
+- (2026-12-24, step 3 reviews, LOW) `/admin/requests?outcome=<code>` without `tenantId` has no `error_code` index: a rare code scans the PK backwards. Fine at demo size; option: partial index `(id) where error_code is not null`, or require `tenantId` for specific codes.
+- (2026-12-24, step 3 review, LOW) Migrations use plain `CREATE INDEX` (blocks `request_log` writes while building). Fine while the table is small; on a large production table use `CONCURRENTLY` with `suppressTransaction`.
+- (2026-12-24, step 3 review, MINOR) `AdminRequests.ErrorCodes` is a hand-kept copy of SPEC §5.1 + the log-only codes; nothing fails if a new `error_code` is added elsewhere. Option: central error-code constants used by both.
 - **(2026-12-23, deploy sizing) `ConcurrencyLimit.MaxRequests` for Render free.** SPEC §12 (v0.24): worst-case request ~85 MiB (measured), gateway baseline ~166 MiB RSS (Debug, macOS) → about 4 slots on 512 MB; alternatively `MaxRequestBodyBytes` 1 MiB (~15 slots). Default stays 32. Decide at the deploy step; re-measure baseline RSS in the deploy container; consider `DOTNET_GCHeapHardLimitPercent`.
   - **User's recommendation for the deploy (2026-12-23, not applied yet):** `MaxRequestBodyBytes` 1 MiB + `ConcurrencyLimit.MaxRequests` ~12. The numbers (baseline RSS, worst-case request) are re-measured inside the deploy container with a Release build before they are set.
 - **(2026-12-23, review, MEDIUM) Slow response readers** still hold a slot and their buffered response: Kestrel `MinResponseDataRate` is at its 240 B/s default. Option: set it from config like the body rate (e.g. 16 KiB/s). Depends on whether Render's proxy buffers responses — check at deploy.
