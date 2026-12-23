@@ -84,7 +84,8 @@ public sealed partial class ChatCompletionHandler(
                 body = await RequestBody.ReadAsync(context.Request, limit, reading.Token);
             }
             catch (Exception exception) when (!aborted.IsCancellationRequested
-                && (deadline.IsCancellationRequested || exception is BadHttpRequestException { StatusCode: StatusCodes.Status408RequestTimeout }))
+                && ((deadline.IsCancellationRequested && exception is OperationCanceledException)
+                    || exception is BadHttpRequestException { StatusCode: StatusCodes.Status408RequestTimeout }))
             {
                 // Our deadline, or Kestrel's minimum data rate: either way the body came too slowly, and holding the
                 // concurrency slot for it would let a slow client starve everyone (SPEC §5.3). The rest of the body is

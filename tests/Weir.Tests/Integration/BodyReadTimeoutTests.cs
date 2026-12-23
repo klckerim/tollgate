@@ -39,6 +39,7 @@ public sealed class BodyReadTimeoutTests(PostgresFixture postgres)
         using var response = await post.WaitAsync(BudgetGateway.WaitLimit, CancellationToken);
 
         await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.RequestTimeout, "invalid_request_error", "request_timeout");
+        Assert.True(response.Headers.ConnectionClose, "The rest of the body is not drained: the connection is closed.");
         Assert.Empty(primary.Requests);
         Assert.Null(await gateway.FindUsageAsync());
         var row = Assert.Single(await gateway.LogRowsAsync());
@@ -82,6 +83,7 @@ public sealed class BodyReadTimeoutTests(PostgresFixture postgres)
         using var response = await gateway.PostAsync();
 
         await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.RequestTimeout, "invalid_request_error", "request_timeout");
+        Assert.True(response.Headers.ConnectionClose, "The rest of the body is not drained: the connection is closed.");
         Assert.Empty(primary.Requests);
         Assert.Equal("request_timeout", Assert.Single(await gateway.LogRowsAsync()).ErrorCode);
     }
@@ -113,8 +115,9 @@ public sealed class BodyReadTimeoutTests(PostgresFixture postgres)
 
     /// <summary>
     /// Stands in for Kestrel's request body stream on the first chat completion: returns <c>first</c>, then stalls
-    /// (signalling <see cref="Stalled"/>) until the read is cancelled or <see cref="SendTheRest"/> is called. The test
-    /// server can't stream a slow body: it buffers the whole request body before it calls the app.
+    /// (signalling <see cref="Stalled"/>) until the read is cancelled or <see cref="SendTheRest"/> is called. Replacing
+    /// the body stream is deliberate: with the test server, a request whose HttpContent stalled never reached the
+    /// handler (observed 2026-12-23), so a stalled client can't be simulated from the client side.
     /// </summary>
     private sealed class SlowBody(string first, string? rest = null)
     {
