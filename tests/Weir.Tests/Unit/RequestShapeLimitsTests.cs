@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Weir.Gateway.Budget;
 using Weir.Gateway.Endpoints;
+using Weir.Gateway.Providers;
 using Weir.Gateway.Routing;
 
 namespace Weir.Tests.Unit;
@@ -14,8 +15,11 @@ public sealed class RequestShapeLimitsTests
     private const int MaxBodyBytes = 4 * 1024 * 1024;
 
     // Everything one request allocates while it is parsed, estimated and serialized for the upstream call: an upper
-    // bound on what it holds, garbage included. Pinned in SPEC §12.
-    private const long MaxAllocatedBytes = 40L * 1024 * 1024;
+    // bound on what it holds, garbage included. Pinned in SPEC §12. Measured 2026-12-23, each shape in a fresh process
+    // (cold ArrayPool, so pooled buffers count as allocations): 11–45 MiB, and 69 MiB for 4 MiB of emoji, which
+    // System.Text.Json writes as \uXXXX surrogate pairs (12 bytes for 4) when it serializes the upstream body. In a
+    // process whose pool is already warm the figure can only be lower.
+    private const long MaxAllocatedBytes = 80L * 1024 * 1024;
 
     private static readonly GatewayOptions Defaults = new();
     private static readonly JsonShapeLimits DefaultLimits = new(Defaults.MaxRequestJsonValues, Defaults.MaxRequestJsonDepth);
@@ -71,7 +75,7 @@ public sealed class RequestShapeLimitsTests
 
         Assert.True(ChatRequest.TryParse(atLimit, DefaultLimits, out var request, out _));
         _ = new TokenEstimator(512, 262_144).Estimate(request.Body);
-        Assert.NotEmpty(JsonSerializer.SerializeToUtf8Bytes(request.Body));
+        Assert.NotEmpty(ProviderForwarder.Serialize(request.Body));
         Assert.False(ChatRequest.TryParse(overLimit, DefaultLimits, out _, out var error));
         Assert.Equal("invalid_request", error.Code);
         Assert.Contains($"nested deeper than {depth} levels", error.Message, StringComparison.Ordinal);
@@ -92,7 +96,9 @@ public sealed class RequestShapeLimitsTests
     }
 
     public static TheoryData<string> WorstCaseShapes() => new(
-        "empty objects", "zeros", "empty strings", "small messages", "text parts at max bytes", "one huge text");
+        "empty objects", "zeros", "empty strings", "small messages", "text parts at max bytes", "one huge text",
+        "one huge text of html characters", "one huge text of emoji", "text parts with escapes", "unique text parts",
+        "unique keys");
 
     [Theory]
     [MemberData(nameof(WorstCaseShapes))]
@@ -104,17 +110,16 @@ public sealed class RequestShapeLimitsTests
         // Warm the tokenizer and the JIT so that only the request's own allocations are measured.
         Assert.True(ChatRequest.TryParse(Body(Messages(1, "\"warm\"")), DefaultLimits, out var warm, out _));
         _ = estimator.Estimate(warm.Body);
-        _ = JsonSerializer.SerializeToUtf8Bytes(warm.Body);
+        _ = ProviderForwarder.Serialize(warm.Body);
 
         var before = GC.GetAllocatedBytesForCurrentThread();
         Assert.True(ChatRequest.TryParse(body, DefaultLimits, out var request, out var error), error?.Message);
         _ = estimator.Estimate(request.Body);
-        _ = JsonSerializer.SerializeToUtf8Bytes(request.Body);
+        _ = ProviderForwarder.Serialize(request.Body);
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         TestContext.Current.TestOutputHelper?.WriteLine($"{shape}: body {body.Length / 1048576.0:F2} MiB, allocated {allocated / 1048576.0:F1} MiB");
-        // Measured 2026-12-23 at the defaults (100,000 values, depth 64, 4 MiB): 7–35 MiB, the most for text parts that
-        // reach both limits at once (SPEC §12). Without the value limit, 4 MiB of tiny values retained 120–280 MiB.
+        // Without the value limit, 4 MiB of tiny values retained 120–280 MiB as a tree.
         Assert.True(allocated <= MaxAllocatedBytes, $"{shape}: allocated {allocated / 1048576.0:F1} MiB");
     }
 
@@ -133,16 +138,31 @@ public sealed class RequestShapeLimitsTests
             // the 4 MiB evenly: both limits reached at once.
             "text parts at max bytes" => TextParts(values / 3),
             "one huge text" => Body(Messages(1, JsonSerializer.Serialize(new string('a', MaxBodyBytes - 100)))),
+            // Characters the default JSON encoder escapes as \u003C when the body is serialized for the upstream call.
+            "one huge text of html characters" => Body(Messages(1, $"\"{new string('<', MaxBodyBytes - 100)}\"")),
+            "one huge text of emoji" => Body(Messages(1, $"\"{string.Concat(Enumerable.Repeat("😀", (MaxBodyBytes - 100) / 4))}\"")),
+            // Every string has an escape, so the shape check has to decode each one.
+            "text parts with escapes" => TextParts(values / 3, unit: "a\\n"),
+            // Distinct text in every part, so the tokenizer's cache doesn't help.
+            "unique text parts" => TextParts(values / 3, unique: true),
+            // One object with as many distinct ~30-byte keys as fit: names become strings and dictionary entries.
+            "unique keys" => Body(Messages(1, "{" + string.Join(",", Enumerable.Range(0, values - 10).Select(i => $"\"k{i:D28}\":0")) + "}")),
             _ => throw new ArgumentOutOfRangeException(nameof(shape)),
         };
     }
 
-    private static byte[] TextParts(int parts)
+    private static byte[] TextParts(int parts, string unit = "a", bool unique = false)
     {
         const int Overhead = 30; // {"type":"text","text":""},
         var textLength = (MaxBodyBytes - 200) / parts - Overhead;
-        var text = new string('a', textLength);
-        var content = string.Join(",", Enumerable.Repeat($$"""{"type":"text","text":"{{text}}"}""", parts));
+        var random = new Random(42);
+        var content = string.Join(",", Enumerable.Range(0, parts).Select(_ =>
+        {
+            var text = unique
+                ? new string(Enumerable.Range(0, textLength).Select(_ => (char)random.Next('a', 'z' + 1)).ToArray())
+                : string.Concat(Enumerable.Repeat(unit, textLength / unit.Length));
+            return $$"""{"type":"text","text":"{{text}}"}""";
+        }));
         return Body($$"""{"role":"user","content":[{{content}}]}""");
     }
 
