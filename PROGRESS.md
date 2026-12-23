@@ -1,6 +1,8 @@
 # Progress
 
 ## Last session
+2026-12-23 (5) — Hardening decided by the user after 8b, all done: JSON shape limits before the tree (`077b74a`, fix `675009f`), body-read deadline + Kestrel min body rate (`641e4ba`, fix `4d65277`), `k6-release-1797904835` deactivated (every k6 tenant is now inactive). code-reviewer + security-reviewer run on both items; their memory findings were fixed and re-measured before push. SPEC v0.24. `verify.sh full` green, 583/583.
+
 2026-12-23 (4) — **Pre-deploy cleanup closed.** Legacy `function_call` counted (`b26d4c1`); tenant `k6-12149` deactivated in the local AppHost DB; docs-only commits may skip local verify (`1ff00d4`, CLAUDE.md); 8b global concurrency limit + 4 MiB response cap (`517879a`, SPEC v0.21), code-reviewer and security-reviewer run before commit (no blockers). `verify.sh full` green, 555/555.
 
 2026-12-23 (3) — Connect hang closed (`0f788d9`; dns-check was not a clean "ok" after the switch to 1.1.1.1, see the closing note). Cleanup items 6 (`25080b6`), 7 (`bbd6481`) and 8a (`fea6f48`) done; stopped at ~50 % context before 8b. `verify.sh full` green after each item, 547/547.
@@ -169,12 +171,13 @@ Next, in this order (decisions already made by the user):
 - 8a+. ✅ Legacy `function_call` of earlier assistant messages counts like `functions` (UTF-8 bytes of its compact JSON; user decision 2026-12-23, closes the open question), test written red first. SPEC v0.20 §5.4.
 - 8b. ✅ `517879a` Global concurrency limit on `/v1/chat/completions` (`Weir:ConcurrencyLimit:MaxRequests` 32, `ConcurrencyLimiter`, no queue): middleware after the tenant limiter, before the body read and the reservation, slot held until the response is written; over it → 503 `server_overloaded`, `Retry-After: 1`, no log row, `weir.requests` outcome. `MaxResponseBodyBytes` 16 → 4 MiB (reason in §5.1). AC 16c, 6 tests, two mutation checks (middleware removed → red; lease never released → red). §12 memory note uses measured numbers (see open questions).
 - **Cleanup list (roadmap item 1) is closed.** Next: local acceptance demo (roadmap item 2).
+- Follow-up hardening (user decision 2026-12-23): ✅ `077b74a` + `675009f` JSON shape limits (`MaxRequestJsonValues` 100,000, `MaxRequestJsonDepth` 64) before `JsonNode.Parse`, upstream body serialized with the relaxed encoder, worst case re-measured in fresh processes and pinned (80 MiB); ✅ `641e4ba` + `4d65277` `Timeouts:BodyReadSeconds` 15 s + Kestrel `MinRequestBodyDataRate` 16 KiB/s → 408 `request_timeout`, `Connection: close`, slot freed (AC 16d).
 
 Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `main` (dispatch and schedule), so `audit` mode works on a runner.
 
 ## Next step
 - Before a demo on a new network: `dotnet run scripts/dns-check.cs` (`docs/troubleshooting.md`).
-- **Roadmap item 2 — local acceptance demo:** `scripts/demo.sh` + `docs/DEMO.md`, in its own session. Decide the 8b open questions below before the deploy step (they don't block the local demo).
+- **Roadmap item 2 — local acceptance demo:** `scripts/demo.sh` + `docs/DEMO.md`, in its own session. Decide the deploy-sizing and slot questions below at the deploy step (they don't block the local demo).
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
 1. Scaffold — 1.1 repo plumbing + Gateway + Tests + `/health/live` (+ `UserSecretsId`) · 1.2 ServiceDefaults without the standard resilience handler · 1.3 CI workflow (AC 17)
@@ -189,11 +192,13 @@ Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `
 10. Delivery (last, after the demo and the Console; target per ADR-0005) — 10.1 Dockerfile · 10.2 deploy workflow, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
-- **(2026-12-23, 8b review + measurement) Request-side memory is unbounded per request.** The body is parsed into a `JsonNode` tree; a 4 MiB body of tiny values retains ~196 MiB (2 M zeros), ~284 MiB (1.4 M empty objects), ~89 MiB (123 k small messages) — measured with a standalone script, .NET 10. Two or three such requests can exhaust a 512 MB instance regardless of the concurrency limit; any tenant key can send them. Options: cap message / array element counts before building the tree (400), lower `MaxRequestBodyBytes`, or parse without a node tree. Recommendation: element cap (cheap, keeps the code shape). Decide before deploy (ADR-0005, Render free 512 MB).
-- **(2026-12-23, 8b review, MEDIUM ×2) Slot starvation.** Slots are taken before the body read, which has no deadline (Kestrel min 240 B/s → a 4 MiB upload can take hours): one tenant with 32 slow uploads, or 32 requests hanging upstream, refuses every other tenant with 503. Options: a body-read deadline (e.g. `Weir:Timeouts:BodyReadSeconds` ~10–15 s → 408) and/or a per-tenant share of the slots. Recommendation: the body-read deadline first (closes the cheap attack); per-tenant share when tenants are many. Written in SPEC §12.
-- (2026-12-23, 8b review, LOW) No metric shows who holds the slots (an in-flight gauge / per-tenant in-flight count); `server_overloaded` is counted under the refused tenant. A refused request has spent an RPM token; `Retry-After` is a fixed 1 s (no jitter). Accepted for v0 (§5.3); revisit with the Console.
+- **(2026-12-23, deploy sizing) `ConcurrencyLimit.MaxRequests` for Render free.** SPEC §12 (v0.24): worst-case request ~85 MiB (measured), gateway baseline ~166 MiB RSS (Debug, macOS) → about 4 slots on 512 MB; alternatively `MaxRequestBodyBytes` 1 MiB (~15 slots). Default stays 32. Decide at the deploy step; re-measure baseline RSS in the deploy container; consider `DOTNET_GCHeapHardLimitPercent`.
+- **(2026-12-23, review, MEDIUM) Slow response readers** still hold a slot and their buffered response: Kestrel `MinResponseDataRate` is at its 240 B/s default. Option: set it from config like the body rate (e.g. 16 KiB/s). Depends on whether Render's proxy buffers responses — check at deploy.
+- **(2026-12-23, review, MEDIUM) One tenant can still take every slot** (hanging upstreams up to 60 s each, or slow bodies at 15 s each with RPM ≥ ~130). Per-tenant share (e.g. `max(1, MaxRequests/4)`) was deferred by the user until tenants are many. Written in SPEC §12.
+- (2026-12-23, review, LOW) A Kestrel `BadHttpRequestException` other than 408 (truncated body, bad chunking → 400) during the body read still surfaces as 500 + Error log, no log row. Pre-existing. Option: map it to 400 `invalid_request`.
+- (2026-12-23, review, LOW) The Kestrel paths (min body rate cut, `Connection: close` on HTTP/2) are only simulated: TestServer has no Kestrel. A loopback Kestrel test with a trickling `TcpClient` would cover them.
+- (2026-12-23, accepted for v0 by the user) No slot-holder metric; a refused request spends an RPM token; fixed `Retry-After: 1`; the concurrency limit is opt-in per endpoint.
 - (2026-12-23, 8b review, LOW) The limit is opt-in per endpoint (metadata); a future body-reading `/v1` route would be unlimited unless marked.
-- (2026-12-23) Local AppHost DB: `k6-release-1797904835` is still active (only `k6-12149` was asked for).
 - **(2026-12-23) One unidentified test failure:** the first `verify.sh full` after the ConnectTimeout change reported 1 failed of 542; the output was cut by `tail`, so the test is unknown. 19 reruns (suite and full verify) were green. Treat as a flaky test until found: always save `verify.sh` output to a file. CI on push is a further sample.
 - **(2026-12-23) GNU `timeout` doesn't exist on this machine** (macOS): use `perl -e 'alarm N; exec @ARGV' …`. An earlier "mutation check" with `timeout` silently didn't run; it was redone properly.
 - ~~(step 9) MockProvider hardening~~ → decided: before the v1 public deploy (see "Decided, not yet implemented").
