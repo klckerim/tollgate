@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.28 · Owner: Kerim · Last updated: 2026-12-24
+Status: Draft v0.29 · Owner: Kerim · Last updated: 2026-12-24
 
 ---
 
@@ -536,6 +536,9 @@ Chaos rules:
 - Configured by `Weir:Admin:MockControl:Targets:<a|b>:{BaseUrl,Token}`. Unconfigured (production) → `/admin/chaos/*` returns 404 and `chaosEnabled` is false.
 - The control token is sent only from the gateway to MockProvider. It never reaches the browser, a response, a log line or a trace attribute.
 - An invalid mode or target → 400 without an upstream call. MockProvider unreachable, timed out (`Weir:Admin:MockControl:TimeoutSeconds`, default 5) or answering non-2xx → 502 `upstream_unavailable`.
+- `POST` success → 204 (no body; the Console reads the new state with `GET`). The body is a JSON object with only `mode` and an optional `target` (null = `a`), no duplicate keys, at most 1 KiB (larger → 413 `payload_too_large`). A valid target that isn't configured → 400. The gateway builds MockProvider's body itself; nothing from the client's request is forwarded. MockProvider's error body is never passed on.
+- `GET` lists the configured targets in order `a`, `b`; `mode` is null when a target is unreachable, times out, answers non-2xx or answers something other than a known mode.
+- Startup validation (when `/admin` is enabled): target names only `a` / `b`; a target with only one of `BaseUrl` / `Token` fails (one with neither is ignored); `BaseUrl` absolute http(s), no user info, query or fragment, and https unless it is a loopback address (the token goes along); `Token` at least 16 characters without surrounding whitespace (MockProvider's own minimum); `TimeoutSeconds` 1–60. The control call follows no redirects, keeps no cookies and writes no HttpClient log lines.
 
 ### 14.5 Fully local fallback
 - The AppHost runs a second MockProvider instance, `mockprovider-b`, with its own control token. The gateway knows it as provider `mock-b` (Development only, like `mock`, §5.5).

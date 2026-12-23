@@ -36,6 +36,7 @@ public static class AdminEndpoints
             .AddPolicy(PolicyName, policy => policy
                 .AddAuthenticationSchemes(AdminKeyAuthenticationHandler.SchemeName)
                 .RequireAuthenticatedUser());
+        builder.Services.AddAdminChaos();
 
         return builder;
     }
@@ -62,10 +63,11 @@ public static class AdminEndpoints
             var current = adminOptions.Value;
             return TypedResults.Ok(new AdminInfo(
                 string.IsNullOrEmpty(current.DashboardUrl) ? null : current.DashboardUrl,
-                current.MockControl.Targets.Values.Any(t => !string.IsNullOrEmpty(t.BaseUrl) && !string.IsNullOrEmpty(t.Token))));
+                current.MockControl.IsEnabled));
         });
         admin.MapAdminRequests();
         admin.MapAdminTenants();
+        admin.MapAdminChaos(options);
 
         return app;
     }

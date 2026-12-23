@@ -63,17 +63,17 @@ public sealed class AdminAuthenticationTests(PostgresFixture postgres)
     }
 
     [Fact]
-    public async Task Admin_info_ignores_a_half_configured_mock_control_target()
+    public void Half_configured_mock_control_target_fails_at_startup()
     {
+        // Since SPEC v0.29 (Console step 5): a target with a BaseUrl but no Token would silently drop out of the chaos
+        // panel, so the gateway refuses to start instead.
         var settings = Settings();
         settings["Weir:Admin:MockControl:Targets:a:BaseUrl"] = "http://localhost:5090";
-        await using var app = new WeirAppFactory(WeirAppFactory.UnreachableDatabase, settings);
-        using var client = ClientWithKey(app, AdminKey);
+        using var app = new WeirAppFactory(WeirAppFactory.UnreachableDatabase, settings);
 
-        using var response = await client.GetAsync("/admin/info", CancellationToken);
+        var exception = Assert.Throws<OptionsValidationException>(() => app.CreateClient());
 
-        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(CancellationToken));
-        Assert.False(body.RootElement.GetProperty("chaosEnabled").GetBoolean());
+        Assert.Contains("Weir:Admin:MockControl:Targets:a needs both BaseUrl and Token", exception.Message, StringComparison.Ordinal);
     }
 
     [Theory]

@@ -29,6 +29,20 @@ var mockProvider = builder.AddDotnetProject("mockprovider", "../Weir.MockProvide
     .WithEnvironment("MockProvider__ControlToken", mockControlToken)
     .WithHttpHealthCheck("/health/live");
 
+// A second instance for the fully local fallback (SPEC §14.5): the gateway knows it as provider `mock-b`, and the
+// `local-fallback` alias goes `mock` → `mock-b`. Its own token (`aspire secret get Parameters:mock-b-control-token`),
+// and port 5091, because the launch profile's 5090 is taken by the first instance.
+var mockBControlToken = builder.AddParameter(
+    "mock-b-control-token",
+    new GenerateParameterDefault { MinLength = 32, Special = false },
+    secret: true,
+    persist: true);
+
+var mockProviderB = builder.AddDotnetProject("mockprovider-b", "../Weir.MockProvider/Weir.MockProvider.csproj")
+    .WithEndpoint("http", endpoint => endpoint.Port = 5091)
+    .WithEnvironment("MockProvider__ControlToken", mockBControlToken)
+    .WithHttpHealthCheck("/health/live");
+
 // Admin key for /admin and the Console (SPEC §14.3), generated once and kept like the other secrets
 // (`aspire secret get Parameters:admin-api-key`). Production leaves it unset, so /admin doesn't exist there.
 var adminApiKey = builder.AddParameter(
@@ -43,7 +57,15 @@ var gateway = builder.AddDotnetProject("gateway", "../Weir.Gateway/Weir.Gateway.
     .WithReference(database)
     .WaitFor(database)
     .WithEnvironment("Weir__Providers__mock__BaseUrl", ReferenceExpression.Create($"{mockProvider.GetEndpoint("http")}/v1"))
+    .WithEnvironment("Weir__Providers__mock-b__BaseUrl", ReferenceExpression.Create($"{mockProviderB.GetEndpoint("http")}/v1"))
     .WaitFor(mockProvider)
+    .WaitFor(mockProviderB)
+    // The chaos switch (SPEC §14.4): the gateway calls each instance's /_control/mode with its token, so the token
+    // never reaches the browser.
+    .WithEnvironment("Weir__Admin__MockControl__Targets__a__BaseUrl", mockProvider.GetEndpoint("http"))
+    .WithEnvironment("Weir__Admin__MockControl__Targets__a__Token", mockControlToken)
+    .WithEnvironment("Weir__Admin__MockControl__Targets__b__BaseUrl", mockProviderB.GetEndpoint("http"))
+    .WithEnvironment("Weir__Admin__MockControl__Targets__b__Token", mockBControlToken)
     .WithEnvironment("Weir__Admin__ApiKey", adminApiKey)
     .WithEnvironment(PassDashboardUrl)
     .WithHttpHealthCheck("/health/ready");
