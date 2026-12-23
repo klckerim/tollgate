@@ -1,6 +1,8 @@
 # Progress
 
 ## Last session
+2026-12-23 (6) — **Local acceptance demo (roadmap item 2) done:** `scripts/demo.sh` + `docs/DEMO.md`. One full run against the AppHost: 9/9 steps as expected, tenants deactivated on exit, trace chain of the fallback checked with `aspire otel spans`. Deploy-sizing recommendation from the user written down (open questions), not applied.
+
 2026-12-23 (5) — Hardening decided by the user after 8b, all done: JSON shape limits before the tree (`077b74a`, fix `675009f`), body-read deadline + Kestrel min body rate (`641e4ba`, fix `4d65277`), `k6-release-1797904835` deactivated (every k6 tenant is now inactive). code-reviewer + security-reviewer run on both items; their memory findings were fixed and re-measured before push. SPEC v0.24. `verify.sh full` green, 583/583.
 
 2026-12-23 (4) — **Pre-deploy cleanup closed.** Legacy `function_call` counted (`b26d4c1`); tenant `k6-12149` deactivated in the local AppHost DB; docs-only commits may skip local verify (`1ff00d4`, CLAUDE.md); 8b global concurrency limit + 4 MiB response cap (`517879a`, SPEC v0.21), code-reviewer and security-reviewer run before commit (no blockers). `verify.sh full` green, 555/555.
@@ -148,7 +150,7 @@ Previous: 2026-12-22 (2) — Follow-ups before step 10. Development-only `demo-f
 
 ## Roadmap (changed by the user, 2026-12-23)
 1. **Pre-deploy cleanup** — every open item that doesn't depend on the deploy platform (session of 2026-12-23).
-2. **Local acceptance demo** — `scripts/demo.sh` + `docs/DEMO.md` (next session).
+2. **Local acceptance demo** — `scripts/demo.sh` + `docs/DEMO.md`. ✅ 2026-12-23 (6).
 3. **Weir Console** — the v1 dashboard, moved before deploy: React + Vite + TypeScript; Playground, usage panel, chaos panel; read-only admin endpoints behind a separate admin key. Planned as its own milestone (spec + plan first).
 4. **Deploy (step 10)** — last. No deploy before the product has been seen and tested end to end through a UI locally.
 
@@ -177,7 +179,17 @@ Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `
 
 ## Next step
 - Before a demo on a new network: `dotnet run scripts/dns-check.cs` (`docs/troubleshooting.md`).
-- **Roadmap item 2 — local acceptance demo:** `scripts/demo.sh` + `docs/DEMO.md`, in its own session. Decide the deploy-sizing and slot questions below at the deploy step (they don't block the local demo).
+- The user runs `scripts/demo.sh` themselves (roadmap item 2 is built and was run once, see below).
+- **Roadmap item 3 — Weir Console:** its own milestone, spec + plan first (React + Vite + TypeScript; Playground, usage panel, chaos panel; read-only admin endpoints behind a separate admin key).
+- Decide the deploy-sizing and slot questions below at the deploy step.
+
+## Local acceptance demo (roadmap item 2) — 2026-12-23
+- `scripts/demo.sh`, run next to the AppHost; Enter between steps, `DEMO_AUTO=1` for a scripted run (exit 1 if a status was unexpected). Steps: `/v1/models`, `fast` → Groq, invalid key 401, alias not allowed 403, fallback (mock `server_error` → Groq, `x-weir-attempts: 2`, mock back to `ok`), RPM 429 with `Retry-After`, budget 429 `budget_exceeded`, nesting / value-count 400s, `request_log` rows via psql. dns-check runs first and warns when slow.
+- Tenants `demo-<timestamp>-main|rpm|budget`, deactivated in an EXIT trap (Ctrl+C too); names are new per run because tenants are never deleted. The budget tenant's limit is the measured estimate + 15 (MockProvider bills 30), so the second request is refused deterministically without a real provider.
+- No secret on screen or in `ps`: password and control token from `aspire secret get` into variables; curl reads `Authorization` from stdin (`-K -`).
+- Weir has no token / cost response header (SPEC §5.1 only defines `x-weir-provider|model|attempts|budget-remaining`): the demo shows the provider's `usage` and the `request_log` row (tokens, `cost_usd`) instead. Adding headers would be a SPEC change; not done.
+- First run: all 9 green. Step 2 took 13.4 s (cold connect: DNS 2.8 s even though dns-check was ok, Groq itself ~10 s); step 5 3.0 s. Bug found and fixed during the run: creating a tenant inside `$(…)` lost it from the cleanup list (two leaked tenants deactivated by hand).
+- Every `demo-*` tenant in the local AppHost DB is inactive.
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
 1. Scaffold — 1.1 repo plumbing + Gateway + Tests + `/health/live` (+ `UserSecretsId`) · 1.2 ServiceDefaults without the standard resilience handler · 1.3 CI workflow (AC 17)
@@ -193,6 +205,7 @@ Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `
 
 ## Open questions
 - **(2026-12-23, deploy sizing) `ConcurrencyLimit.MaxRequests` for Render free.** SPEC §12 (v0.24): worst-case request ~85 MiB (measured), gateway baseline ~166 MiB RSS (Debug, macOS) → about 4 slots on 512 MB; alternatively `MaxRequestBodyBytes` 1 MiB (~15 slots). Default stays 32. Decide at the deploy step; re-measure baseline RSS in the deploy container; consider `DOTNET_GCHeapHardLimitPercent`.
+  - **User's recommendation for the deploy (2026-12-23, not applied yet):** `MaxRequestBodyBytes` 1 MiB + `ConcurrencyLimit.MaxRequests` ~12. The numbers (baseline RSS, worst-case request) are re-measured inside the deploy container with a Release build before they are set.
 - **(2026-12-23, review, MEDIUM) Slow response readers** still hold a slot and their buffered response: Kestrel `MinResponseDataRate` is at its 240 B/s default. Option: set it from config like the body rate (e.g. 16 KiB/s). Depends on whether Render's proxy buffers responses — check at deploy.
 - **(2026-12-23, review, MEDIUM) One tenant can still take every slot** (hanging upstreams up to 60 s each, or slow bodies at 15 s each with RPM ≥ ~130). Per-tenant share (e.g. `max(1, MaxRequests/4)`) was deferred by the user until tenants are many. Written in SPEC §12.
 - (2026-12-23, review, LOW) A Kestrel `BadHttpRequestException` other than 408 (truncated body, bad chunking → 400) during the body read still surfaces as 500 + Error log, no log row. Pre-existing. Option: map it to 400 `invalid_request`.
