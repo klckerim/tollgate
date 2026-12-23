@@ -1,6 +1,8 @@
 # Progress
 
 ## Last session
+2026-12-23 (7) — **Request id for the demo (user's request after running it):** every `/v1/*` response carries `x-weir-request-id` = the request's W3C trace id, errors included; `request_log.trace_id` (migration `AddRequestLogTraceId`); SPEC v0.25 (§5.1, §5.6, AC 5b), 7 tests, two mutation checks. `demo.sh` prints per request the request id, the dashboard trace link and the log row by trace id, and per step the metric + filter; `docs/DEMO.md` has a per-step table (expected status → where to look → what you see). One full run; all 12 trace links rendered in headless Chrome and opened the right trace.
+
 2026-12-23 (6) — **Local acceptance demo (roadmap item 2) done:** `scripts/demo.sh` + `docs/DEMO.md`. One full run against the AppHost: 9/9 steps as expected, tenants deactivated on exit, trace chain of the fallback checked with `aspire otel spans`. Deploy-sizing recommendation from the user written down (open questions), not applied.
 
 2026-12-23 (5) — Hardening decided by the user after 8b, all done: JSON shape limits before the tree (`077b74a`, fix `675009f`), body-read deadline + Kestrel min body rate (`641e4ba`, fix `4d65277`), `k6-release-1797904835` deactivated (every k6 tenant is now inactive). code-reviewer + security-reviewer run on both items; their memory findings were fixed and re-measured before push. SPEC v0.24. `verify.sh full` green, 583/583.
@@ -190,6 +192,8 @@ Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `
 - Weir has no token / cost response header (SPEC §5.1 only defines `x-weir-provider|model|attempts|budget-remaining`): the demo shows the provider's `usage` and the `request_log` row (tokens, `cost_usd`) instead. Adding headers would be a SPEC change; not done.
 - First run: all 9 green. Step 2 took 13.4 s (cold connect: DNS 2.8 s even though dns-check was ok, Groq itself ~10 s); step 5 3.0 s. Bug found and fixed during the run: creating a tenant inside `$(…)` lost it from the cleanup list (two leaked tenants deactivated by hand).
 - Every `demo-*` tenant in the local AppHost DB is inactive.
+- Request id (2026-12-23 (7)): `Usage/RequestId.cs`, first in the pipeline, header set in `Response.OnStarting` (survives the error handler clearing headers); not on health endpoints. Fallback when there is no `Activity`: a random trace id (matches only the log row). The id is client-controllable through `traceparent` (written in SPEC §5.1 as a correlation id, not a trusted identifier). No index on `trace_id`: lookups are manual/demo-only for now; add one if the Console looks rows up by request id.
+- Dashboard links (Aspire 17.0.2, checked by rendering the pages): trace `/traces/detail/<trace id>`; metric `/metrics/resource/gateway?meter=Weir&instrument=<name>&duration=15&total=true`. Attribute filters can't go in the URL. `total=true` turns off "Show change per interval", which shows a new series' first value as 0. The dashboard port changes per AppHost start: the script reads it from `aspire otel spans` (`dashboardUrl`), `DASHBOARD_URL` overrides.
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
 1. Scaffold — 1.1 repo plumbing + Gateway + Tests + `/health/live` (+ `UserSecretsId`) · 1.2 ServiceDefaults without the standard resilience handler · 1.3 CI workflow (AC 17)

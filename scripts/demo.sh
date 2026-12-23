@@ -13,6 +13,8 @@
 #   GATEWAY_URL  default http://localhost:5080 (the gateway's launch profile, also under the AppHost)
 #   MOCK_URL     default http://localhost:5090
 #   DEMO_AUTO=1  don't wait for Enter (for a scripted run)
+#   DASHBOARD_URL  the Aspire dashboard's base URL, e.g. https://localhost:17000. Default: read from the running
+#                  AppHost (its port changes with every start).
 #
 # Step 2 and step 5 call Groq for real (`fast`, `demo-fallback`): the gateway needs `Weir:Providers:primary:ApiKey`
 # in its user-secrets. Every other step uses MockProvider and costs nothing.
@@ -24,6 +26,7 @@ cd "$ROOT"
 GATEWAY_URL="${GATEWAY_URL:-http://localhost:5080}"
 MOCK_URL="${MOCK_URL:-http://localhost:5090}"
 DEMO_AUTO="${DEMO_AUTO:-0}"
+DASHBOARD_URL="${DASHBOARD_URL:-}"
 # Keep in step with the Aspire packages (CLAUDE.md).
 ASPIRE_CLI="aspire.cli@17.0.2"
 APPHOST="src/Weir.AppHost/Weir.AppHost.csproj"
@@ -36,6 +39,7 @@ CREATED_TENANTS=()
 MOCK_TOKEN=""
 PG_PASSWORD=""
 MOCK_TOUCHED=0
+REQUEST_ID=""
 
 if [[ -t 1 ]]; then
   BOLD=$'\e[1m'; DIM=$'\e[2m'; RED=$'\e[31m'; GREEN=$'\e[32m'; YELLOW=$'\e[33m'; CYAN=$'\e[36m'; RESET=$'\e[0m'
@@ -126,8 +130,30 @@ set_mock_mode() {
         -H 'Content-Type: application/json' -d "{\"mode\":\"$1\"}"
 }
 
-# request METHOD PATH KEY [BODY_FILE]: sends the request, keeps the status in $STATUS, headers in $WORK/headers and
-# the body in $WORK/body, and prints the status line, every x-weir-* header and Retry-After.
+# The dashboard's base URL, from the dashboard's own telemetry API: every span it returns carries a dashboardUrl.
+discover_dashboard() {
+  dotnet dnx --yes "$ASPIRE_CLI" -- otel spans gateway --format Json -n 1 --non-interactive --apphost "$APPHOST" \
+    2>/dev/null | jq -r '.[0].dashboardUrl // empty' 2>/dev/null | sed -E 's#^(https?://[^/]+).*#\1#'
+}
+
+# Dashboard routes of Aspire 17, checked against the running dashboard: a trace's detail page, and the page an
+# instrument opens when you click it. total=true turns "Show change per interval" off: in that mode a series' first
+# value is its baseline, so a counter that went from nothing to 1 in this demo shows as 0. Attribute filters can't be
+# put in the URL: the script prints them, and the page lists them under Filters.
+trace_link() { printf '%s/traces/detail/%s' "$DASHBOARD_URL" "$1"; }
+metric_link() {
+  printf '%s/metrics/resource/gateway?meter=Weir&instrument=%s&duration=15&total=true' "$DASHBOARD_URL" "$1"
+}
+
+# look_metric INSTRUMENT "FILTER": where to look for this step in the dashboard's metrics.
+look_metric() {
+  printf '  %sMetric:%s %s  %s[%s]%s\n' "$BOLD" "$RESET" "$1" "$CYAN" "$2" "$RESET"
+  [[ -z "$DASHBOARD_URL" ]] || printf '          %s\n' "$(metric_link "$1")"
+}
+
+# request METHOD PATH KEY [BODY_FILE]: sends the request, keeps the status in $STATUS, the x-weir-request-id in
+# $REQUEST_ID, headers in $WORK/headers and the body in $WORK/body, and prints the status line, every x-weir-* header,
+# Retry-After and the link to the request's trace.
 request() {
   local method="$1" path="$2" key="$3" body="${4:-}"
   local args=(-sS -K - -X "$method" -D "$WORK/headers" -o "$WORK/body" -w '%{http_code}' "$GATEWAY_URL$path")
@@ -140,6 +166,13 @@ request() {
   printf '%s%s %s → HTTP %s%s\n' "$BOLD" "$method" "$path" "$colour$STATUS" "$RESET"
   # Headers are CRLF-terminated; print ours in a stable order.
   tr -d '\r' <"$WORK/headers" | grep -iE '^(x-weir-[a-z-]+|retry-after):' | sort -f | sed 's/^/  /' || true
+  REQUEST_ID="$(tr -d '\r' <"$WORK/headers" | awk -F': ' 'tolower($1) == "x-weir-request-id" { print $2 }')"
+  if [[ -z "$REQUEST_ID" ]]; then
+    printf '  %s✘ no x-weir-request-id header%s\n' "$RED" "$RESET"
+    EXPECTATIONS_FAILED=$((EXPECTATIONS_FAILED + 1))
+  elif [[ -n "$DASHBOARD_URL" ]]; then
+    printf '  %sTrace:%s  %s\n' "$BOLD" "$RESET" "$(trace_link "$REQUEST_ID")"
+  fi
 }
 
 expect_status() {
@@ -168,13 +201,23 @@ chat_body() { # file alias content
     '{model: $model, max_tokens: $max, messages: [{role: "user", content: $content}]}' >"$1"
 }
 
-last_log_row() { # tenant name: the newest request_log row of that tenant
-  psql_weir -A -F ' | ' -c "
-    select status_code, coalesce(error_code, '-') as error, alias, coalesce(provider, '-') as provider,
-           coalesce(prompt_tokens::text, '-') as prompt, coalesce(completion_tokens::text, '-') as completion,
-           estimated_tokens as estimate, coalesce(cost_usd::text, '-') as cost_usd, attempts, latency_ms
-      from request_log l join tenants t on t.id = l.tenant_id
-     where t.name = '$1' order by l.id desc limit 1" | sed 's/^/  /'
+# log_row: the request_log row of the last request, found by its request id (trace_id). REQUEST_ID is 32 hex digits
+# from our own gateway's header; checked anyway before it goes into SQL.
+log_row() {
+  [[ "$REQUEST_ID" =~ ^[0-9a-f]{32}$ ]] || { printf '  no valid request id\n'; return; }
+  local rows
+  rows="$(psql_weir -A -F ' | ' -c "
+    select status_code, coalesce(error_code, '-') as error, coalesce(alias, '-') as alias,
+           coalesce(provider, '-') as provider, coalesce(prompt_tokens::text, '-') as prompt,
+           coalesce(completion_tokens::text, '-') as completion, coalesce(estimated_tokens::text, '-') as estimate,
+           coalesce(cost_usd::text, '-') as cost_usd, attempts, fallback_used as fallback, latency_ms
+      from request_log where trace_id = '$REQUEST_ID'" | sed '$d')"
+  printf '  %srequest_log%s where trace_id = %s:\n' "$BOLD" "$RESET" "$REQUEST_ID"
+  if [[ "$(printf '%s\n' "$rows" | wc -l)" -le 1 ]]; then
+    printf '    (no row)\n'
+  else
+    printf '%s\n' "$rows" | sed 's/^/    /'
+  fi
 }
 
 # --- Preflight -----------------------------------------------------------------------------------------------------
@@ -206,6 +249,14 @@ MOCK_TOKEN="$(aspire_secret Parameters:mock-control-token)" || true
 [[ -n "$MOCK_TOKEN" ]] || fail "could not read Parameters:mock-control-token with $ASPIRE_CLI"
 psql_weir -c 'select 1' >/dev/null || fail "psql cannot reach the AppHost database on localhost:55432"
 
+info "Finding the Aspire dashboard ..."
+[[ -n "$DASHBOARD_URL" ]] || DASHBOARD_URL="$(discover_dashboard)" || true
+if [[ -n "$DASHBOARD_URL" ]]; then
+  note "  $DASHBOARD_URL — open the login link the AppHost printed once in your browser; then every link below works."
+else
+  warn "could not read the dashboard's address; links are left out (set DASHBOARD_URL=https://localhost:<port>)."
+fi
+
 info "Creating the demo tenants ..."
 MAIN="$PREFIX-main"
 RPM="$PREFIX-rpm"
@@ -225,6 +276,8 @@ request GET /v1/models "$MAIN_KEY"
 expect_status 200
 jq -r '"  aliases: \([.data[].id] | join(", "))"' "$WORK/body"
 note "  $MAIN was created with fast, mock, demo-fallback; 'writer' exists in config but is not allowed."
+look_metric weir.requests "weir.outcome=ok, weir.tenant=$MAIN, no weir.alias"
+log_row
 note "  /v1/models counts against the tenant's RPM but writes no request_log row."
 pause
 
@@ -238,18 +291,23 @@ jq '. + {reasoning_effort: "low"}' "$WORK/fast.json" >"$WORK/fast2.json"
 request POST /v1/chat/completions "$MAIN_KEY" "$WORK/fast2.json"
 expect_status 200
 if [[ "$STATUS" == "200" ]]; then show_completion; else show_error; fi
-note "  Weir sends no token or cost header: tokens are in the provider's usage above; the settled tokens and the"
-note "  cost at the configured price are in the request_log row (x-weir-budget-remaining is what is left today):"
-last_log_row "$MAIN"
+note "  The trace: postgresql (reserve) → HTTP POST 200 api.groq.com → postgresql (settle + log row in one statement)."
+look_metric weir.upstream.duration "weir.provider=primary, weir.model=openai/gpt-oss-20b, no error.type"
+look_metric weir.cost.usd "weir.tenant=$MAIN, weir.provider=primary"
+note "  Weir sends no token or cost header: the settled tokens and the cost are in the log row:"
+log_row
 pause
 
 # --- 3. Invalid key --------------------------------------------------------------------------------------------------
 
 step "Invalid API key → 401" "an unknown key is refused in the OpenAI error shape (AC 1)."
-request GET /v1/models "wr_this-key-does-not-exist-0000000000000000"
+# Well-formed (wr_ + 32 base64url characters) but not issued: the gateway has to look it up to refuse it.
+request GET /v1/models "wr_$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32)"
 expect_status 401
 show_error
-note "  No tenant, so no request_log row; weir.requests counts it with outcome invalid_api_key."
+look_metric weir.requests "weir.outcome=invalid_api_key, no weir.tenant"
+log_row
+note "  No tenant, so no log row. The trace: one postgresql span (the key lookup that found nothing), then the 401."
 pause
 
 # --- 4. Alias not allowed --------------------------------------------------------------------------------------------
@@ -259,7 +317,9 @@ chat_body "$WORK/writer.json" writer "Hello"
 request POST /v1/chat/completions "$MAIN_KEY" "$WORK/writer.json"
 expect_status 403
 show_error
-last_log_row "$MAIN"
+look_metric weir.requests "weir.outcome=model_not_allowed, weir.tenant=$MAIN"
+log_row
+note "  The trace: one postgresql span (the log insert; the tenant came from the cache), no upstream span."
 pause
 
 # --- 5. Fallback -----------------------------------------------------------------------------------------------------
@@ -272,10 +332,12 @@ jq '. + {reasoning_effort: "low"}' "$WORK/fallback.json" >"$WORK/fallback2.json"
 request POST /v1/chat/completions "$MAIN_KEY" "$WORK/fallback2.json"
 expect_status 200
 if [[ "$STATUS" == "200" ]]; then show_completion; else show_error; fi
-last_log_row "$MAIN"
+note "  The trace: postgresql (reserve) → HTTP POST 500 localhost:5090 (with MockProvider's own span under it)"
+note "  → HTTP POST 200 api.groq.com → postgresql (settle + log row), all under one trace id."
+look_metric weir.fallbacks "weir.alias=demo-fallback, weir.from_provider=mock, weir.fallback.reason=server_error"
+look_metric weir.upstream.duration "weir.provider=mock with error.type=500; weir.provider=primary without"
+log_row
 info "MockProvider mode → ok (control endpoint: HTTP $(set_mock_mode ok))"
-note "  Dashboard: weir.fallbacks +1 (weir.from_provider=mock, weir.fallback.reason=server_error); the trace has"
-note "  two upstream HTTP spans, mock (500) then api.groq.com (200)."
 pause
 
 # --- 6. Rate limit ---------------------------------------------------------------------------------------------------
@@ -291,7 +353,9 @@ for i in 1 2 3 4; do
 done
 expect_status 429
 show_error
-note "  Rate-limit rejections write no request_log row (SPEC §5.3); weir.requests counts them as rate_limited."
+look_metric weir.requests "weir.outcome=rate_limited, weir.tenant=$RPM"
+log_row
+note "  Rejected before the body is read: no log row, and the trace is the server span alone (tenant cached)."
 pause
 
 # --- 7. Budget -------------------------------------------------------------------------------------------------------
@@ -301,8 +365,8 @@ step "Daily budget → 429 budget_exceeded" \
 # Measure the estimate of this exact body on the main tenant (MockProvider, free), then give the budget tenant a
 # limit that fits it once: MockProvider bills 30 tokens, so the second reservation no longer fits.
 request POST /v1/chat/completions "$MAIN_KEY" "$WORK/mock.json" >/dev/null
-ESTIMATE="$(psql_weir -At -c "select l.estimated_tokens from request_log l join tenants t on t.id = l.tenant_id
-                              where t.name = '$MAIN' order by l.id desc limit 1")"
+[[ "$REQUEST_ID" =~ ^[0-9a-f]{32}$ ]] || fail "the estimate request returned no valid x-weir-request-id"
+ESTIMATE="$(psql_weir -At -c "select estimated_tokens from request_log where trace_id = '$REQUEST_ID'")"
 [[ "$ESTIMATE" =~ ^[0-9]+$ ]] || fail "could not read the estimate from request_log"
 BUDGET="$PREFIX-budget"
 LIMIT=$((ESTIMATE + 15))
@@ -318,6 +382,9 @@ request POST /v1/chat/completions "$BUDGET_KEY" "$WORK/mock.json"
 expect_status 429
 show_error
 note "  Retry-After counts down to UTC midnight, when the budget resets."
+note "  The trace: two postgresql spans (the refused reserve, then the log insert), no upstream span."
+look_metric weir.requests "weir.outcome=budget_exceeded, weir.tenant=$BUDGET"
+log_row
 pause
 
 # --- 8. Hostile bodies -----------------------------------------------------------------------------------------------
@@ -331,6 +398,7 @@ info "${BOLD}80 levels deep${RESET} ($(wc -c <"$WORK/deep.json" | tr -d ' ') byt
 request POST /v1/chat/completions "$MAIN_KEY" "$WORK/deep.json"
 expect_status 400
 show_error
+log_row
 echo
 jq -cn '{model: "mock", max_tokens: 500, messages: [{role: "user", content: "hi"}], metadata: [range(100001) | 0]}' \
   >"$WORK/wide.json"
@@ -338,20 +406,25 @@ info "${BOLD}100,001 values${RESET} ($(wc -c <"$WORK/wide.json" | tr -d ' ') byt
 request POST /v1/chat/completions "$MAIN_KEY" "$WORK/wide.json"
 expect_status 400
 show_error
+log_row
+note "  Each trace: one postgresql span (the log insert), no reserve, no upstream span: refused before the tree is built."
+look_metric weir.requests "weir.outcome=invalid_request, weir.tenant=$MAIN"
 pause
 
 # --- 9. request_log ----------------------------------------------------------------------------------------------------
 
 step "request_log" "every chat completion from an authenticated tenant left exactly one row; nothing holds prompt text."
 psql_weir -P pager=off -c "
-  select to_char(l.created_at, 'HH24:MI:SS') as time, replace(t.name, '$PREFIX-', '') as tenant, l.alias,
-         l.provider, l.model, l.status_code as status, l.error_code, l.prompt_tokens as prompt,
-         l.completion_tokens as completion, l.estimated_tokens as estimate, l.cost_usd, l.attempts,
-         l.fallback_used as fallback, l.latency_ms
+  select to_char(l.created_at, 'HH24:MI:SS') as time, left(l.trace_id, 7) as trace,
+         replace(t.name, '$PREFIX-', '') as tenant, l.alias, l.provider, l.status_code as status, l.error_code,
+         l.prompt_tokens as prompt, l.completion_tokens as completion, l.estimated_tokens as estimate, l.cost_usd,
+         l.attempts, l.fallback_used as fallback, l.latency_ms
     from request_log l join tenants t on t.id = l.tenant_id
    where t.name like '$PREFIX-%' order by l.id"
+note "'trace' is the request id's first 7 digits, the short id the dashboard shows on Traces."
 note "No row by design: /v1/models (step 1), the invalid key (3, no tenant), the RPM rejections (6, rejected before"
 note "the body is read). The 'mock' row before the budget tenant's rows is step 7's estimate measurement."
+[[ -z "$DASHBOARD_URL" ]] || note "All of this run's traces: $DASHBOARD_URL/traces (resource gateway)."
 
 echo
 if ((EXPECTATIONS_FAILED == 0)); then
