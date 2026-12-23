@@ -1,6 +1,8 @@
 # Progress
 
 ## Last session
+2026-12-23 (3) — Connect hang closed (`0f788d9`; dns-check was not a clean "ok" after the switch to 1.1.1.1, see the closing note). Cleanup items 6 (`25080b6`), 7 (`bbd6481`) and 8a (`fea6f48`) done; stopped at ~50 % context before 8b. `verify.sh full` green after each item, 547/547.
+
 2026-12-23 (2) — Cold-connect hang solved (cause: this machine's DNS, not the gateway) and cleanup items 4–5 done; stopped at ~50 % context before item 6. `verify.sh full` green, 546/546, four runs, no flaky test seen.
 
 Earlier 2026-12-23 — Roadmap changed (cleanup → local demo → Weir Console → deploy); Azure dropped, ADR-0005 (Render + Neon) Proposed. Pre-deploy cleanup items 1–3 done (SPEC v0.16).
@@ -159,18 +161,18 @@ Done:
 5. `ffcb1eb` Migration retry: capped exponential backoff (`Database:MigrationRetryDelay` 5 s → `MigrationRetryMaxDelay` 60 s), stack logged once, then one-line warnings. SPEC v0.18 §9.
 
 Next, in this order (decisions already made by the user):
-- 6. k6: warm-up phase, p95 < 30 ms as a k6 threshold; short look at the 83 ms spikes, note if no cause found.
+- 6. ✅ `25080b6` k6: 15 s warm-up scenario (left out of every figure); gateway p95 < 30 ms as a k6 threshold (absolute, because a threshold can't subtract scenarios; stricter than the overhead), mutation-checked (budget 2 ms → k6 exit 99); dropped iterations checked per measured phase. Re-run 2026-12-23: overhead 4.87 / 0.54 ms at 50 / 200 req/s. 45–83 ms single spikes: no cause found, written down in `load/README.md`.
 - 7. ✅ Two fake clocks: every test that moves time now uses the official `FakeTimeProvider` (the `ManualClock` alias is gone). The hand-written class stays, renamed `FixedDateClock` (fixed date, real timers, no `Advance`), as `BudgetGateway`'s default: with the official one as default, at least 9 tests that let a short attempt timeout fire on its own hung (timers fire only on `Advance`). Reason in CLAUDE.md, Testing.
 - 8a. ✅ Estimator: legacy `functions` counts like `tools` (UTF-8 bytes of compact JSON), test written red first. SPEC v0.19 §5.4.
 - 8b. Memory: global concurrent-request limit on `/v1/chat/completions` (config, suggested 32) → 503 + `Retry-After`, OpenAI error shape, no log row, a metric, applied before the reservation; `MaxResponseBodyBytes` default 16 → 4 MiB with the reason in the SPEC; §12: remaining risk = limit × `MaxResponseBodyBytes` vs instance RAM (~512 MB on Render free).
-- Then wrap up and stop; the demo script (roadmap item 2) is the session after.
+- Then wrap up; the demo script (roadmap item 2) is the session after 8b.
 - Before committing 8b (a feature touching input handling): run `code-reviewer` and `security-reviewer`.
 
 Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `main` (dispatch and schedule), so `audit` mode works on a runner.
 
 ## Next step
 - Before a demo on a new network: `dotnet run scripts/dns-check.cs` (`docs/troubleshooting.md`).
-- Then cleanup items 6, 7, 8a, 8b (above), then wrap up; the demo script is the session after.
+- **Cleanup item 8b** (above): global concurrent-request limit, `MaxResponseBodyBytes` 4 MiB, §12 note; run `code-reviewer` + `security-reviewer` before committing. Then the local acceptance demo (`scripts/demo.sh` + `docs/DEMO.md`) in its own session.
 
 ## v0 plan (each sub-step: green build, green tests, one commit)
 1. Scaffold — 1.1 repo plumbing + Gateway + Tests + `/health/live` (+ `UserSecretsId`) · 1.2 ServiceDefaults without the standard resilience handler · 1.3 CI workflow (AC 17)
