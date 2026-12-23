@@ -171,10 +171,25 @@ public sealed class GatewayOptionsTests
         overall.Timeouts.OverallSeconds = seconds;
         var connect = ValidOptions();
         connect.Timeouts.ConnectSeconds = seconds;
+        var bodyRead = ValidOptions();
+        bodyRead.Timeouts.BodyReadSeconds = seconds;
 
         AssertFails(attempt, "Weir:Timeouts:AttemptSeconds");
         AssertFails(overall, "Weir:Timeouts:OverallSeconds");
         AssertFails(connect, "Weir:Timeouts:ConnectSeconds");
+        AssertFails(bodyRead, "Weir:Timeouts:BodyReadSeconds");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(double.NaN)]
+    public void Minimum_request_body_rate_must_be_positive(double bytesPerSecond)
+    {
+        var options = ValidOptions();
+        options.Timeouts.MinRequestBodyBytesPerSecond = bytesPerSecond;
+
+        AssertFails(options, "Weir:Timeouts:MinRequestBodyBytesPerSecond");
     }
 
     [Theory]

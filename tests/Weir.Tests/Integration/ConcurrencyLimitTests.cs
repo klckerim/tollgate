@@ -80,7 +80,7 @@ public sealed class ConcurrencyLimitTests(PostgresFixture postgres)
         await gateway.WaitForLogRowAsync();
         primary.RespondWith(HttpStatusCode.OK, CompletionBody);
 
-        using var next = await WaitForNonOverloadedAsync(gateway);
+        using var next = await gateway.WaitForNonOverloadedAsync();
         using var after = await gateway.PostAsync();
 
         Assert.Equal(HttpStatusCode.OK, next.StatusCode);
@@ -123,25 +123,5 @@ public sealed class ConcurrencyLimitTests(PostgresFixture postgres)
         var settings = BudgetGateway.Settings();
         settings["Weir:ConcurrencyLimit:MaxRequests"] = maxRequests.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return settings;
-    }
-
-    /// <summary>
-    /// The abandoned request's slot is freed once its middleware unwinds, a moment after its log row is written: retry
-    /// a 503 for a short while instead of racing it.
-    /// </summary>
-    private static async Task<HttpResponseMessage> WaitForNonOverloadedAsync(BudgetGateway gateway)
-    {
-        var deadline = System.Diagnostics.Stopwatch.StartNew();
-        while (true)
-        {
-            var response = await gateway.PostAsync();
-            if (response.StatusCode != HttpStatusCode.ServiceUnavailable || deadline.Elapsed > BudgetGateway.WaitLimit)
-            {
-                return response;
-            }
-
-            response.Dispose();
-            await Task.Delay(20, CancellationToken);
-        }
     }
 }

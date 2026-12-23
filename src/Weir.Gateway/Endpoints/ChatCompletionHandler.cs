@@ -60,6 +60,10 @@ public sealed partial class ChatCompletionHandler(
         StatusCodes.Status503ServiceUnavailable, "api_error", "service_unavailable",
         "The service is temporarily unavailable. Try again later.");
 
+    private static readonly ApiError BodyReadTimeout = new(
+        StatusCodes.Status408RequestTimeout, "invalid_request_error", "request_timeout",
+        "The request body was not received in time.");
+
     private static readonly ApiError InternalError = new(
         StatusCodes.Status500InternalServerError, "api_error", "internal_error", "An internal error occurred.");
 
@@ -71,7 +75,25 @@ public sealed partial class ChatCompletionHandler(
         var aborted = context.RequestAborted;
 
         var limit = options.Value.MaxRequestBodyBytes;
-        var body = await RequestBody.ReadAsync(context.Request, limit, aborted);
+        ReadOnlyMemory<byte>? body;
+        using (var deadline = new CancellationTokenSource(options.Value.Timeouts.BodyRead, timeProvider))
+        using (var reading = CancellationTokenSource.CreateLinkedTokenSource(aborted, deadline.Token))
+        {
+            try
+            {
+                body = await RequestBody.ReadAsync(context.Request, limit, reading.Token);
+            }
+            catch (Exception exception) when (!aborted.IsCancellationRequested
+                && (deadline.IsCancellationRequested || exception is BadHttpRequestException { StatusCode: StatusCodes.Status408RequestTimeout }))
+            {
+                // Our deadline, or Kestrel's minimum data rate: either way the body came too slowly, and holding the
+                // concurrency slot for it would let a slow client starve everyone (SPEC §5.3). The rest of the body is
+                // not worth draining.
+                context.Response.Headers.Connection = "close";
+                return await RejectAsync(call, BodyReadTimeout);
+            }
+        }
+
         if (body is null)
         {
             return await RejectAsync(call, new ApiError(

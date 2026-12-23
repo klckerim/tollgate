@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.22 · Owner: Kerim · Last updated: 2026-12-23
+Status: Draft v0.23 · Owner: Kerim · Last updated: 2026-12-23
 
 ---
 
@@ -110,6 +110,7 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 | 401 | `authentication_error` | `invalid_api_key` | Missing, unknown or inactive key |
 | 403 | `permission_error` | `model_not_allowed` | Alias exists but is not allowed for this tenant |
 | 404 | `not_found_error` | `model_not_found` | Unknown alias |
+| 408 | `invalid_request_error` | `request_timeout` | The request body wasn't received within `Timeouts.BodyReadSeconds`, or arrived slower than `Timeouts.MinRequestBodyBytesPerSecond` (Kestrel's minimum rate) (§5.3). Sent with `Connection: close`; logged like a 413 |
 | 413 | `invalid_request_error` | `payload_too_large` | Body larger than `MaxRequestBodyBytes`. Only for the body size; an estimate over the daily limit stays 400. |
 | 429 | `rate_limit_error` | `rate_limited` | Tenant RPM exceeded, or the client IP's limit exceeded before authentication (§5.3) (with `Retry-After`) |
 | 429 | `rate_limit_error` | `budget_exceeded` | Daily token budget would be exceeded (with `Retry-After` until next UTC midnight) |
@@ -161,6 +162,7 @@ Middleware order on `/v1/*` (chat completions and models): forwarded headers →
 - `ConcurrencyLimit.MaxRequests` (config, default 32) chat completions at once per instance, across all tenants. No queue: one more → `503 server_overloaded` at once, with `Retry-After: 1` (a slot frees whenever any request ends, so there is no real wait to announce). Waiting in a queue would hold the connection and its memory anyway.
 - Placed after the per-tenant limiter, so unauthenticated and over-RPM requests never take a slot and get their own answers (401, 429). It runs **before the body is read and before the reservation**: a refused request costs no buffer, no estimate, no database round trip. The slot is held until the response has been written.
 - Counted in `weir.requests` with the outcome `server_overloaded` (tenant known, no alias); no `request_log` row, like the rate limiters. `/v1/models` and health probes are not limited.
+- **Slow bodies.** The slot is taken before the body is read, so a client that sends its body slowly would hold it. Two bounds: the chat completion handler reads the body under `Timeouts.BodyReadSeconds` (config, default 15 s, measured with the app's `TimeProvider`), and Kestrel's `MinRequestBodyDataRate` is `Timeouts.MinRequestBodyBytesPerSecond` (config, default 16 KiB/s, after Kestrel's 5 s grace period) instead of its 240 B/s default. Either way → `408 request_timeout`, the connection is closed (`Connection: close`, the rest of the body isn't drained), the slot is freed, and the request gets a log row like a 413 (the tenant is known). 15 s lets a maximal 4 MiB body through at ~280 KiB/s average; a client on a slower link must send smaller bodies. A slow *reader* of the response still holds its slot (Kestrel's `MinResponseDataRate` stays at its default); a buffering ingress in front absorbs that.
 - Trade-off of the order: a refused request has already spent one of the tenant's RPM tokens, and a client that retries after exactly 1 s retries in step with the others. Accepted for v0; jitter or a refund are options if it shows up.
 - In memory, per instance (v0 runs one replica).
 
@@ -252,7 +254,7 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
     "IpRateLimit": { "PermitsPerMinute": 300 },
     "ConcurrencyLimit": { "MaxRequests": 32 },
     "ForwardedHeaders": { "Enabled": false, "ForwardLimit": 1, "KnownNetworks": [] },
-    "Timeouts": { "ConnectSeconds": 5, "AttemptSeconds": 30, "OverallSeconds": 60 },
+    "Timeouts": { "ConnectSeconds": 5, "AttemptSeconds": 30, "OverallSeconds": 60, "BodyReadSeconds": 15, "MinRequestBodyBytesPerSecond": 16384 },
     "Budget": { "TimeoutSeconds": 5 },
     "CircuitBreaker": { "FailureRatio": 0.5, "SamplingSeconds": 30, "MinimumThroughput": 5, "BreakSeconds": 30 }
   }
@@ -375,6 +377,7 @@ Integration tests: WebApplicationFactory + Testcontainers PostgreSQL + in-proces
 16. RPM exceeded → 429 `rate_limited` with `Retry-After` and the OpenAI error body; no `request_log` row.
 16b. **Per-IP limit:** requests from one client IP beyond `IpRateLimit.PermitsPerMinute` → 429 `rate_limited` with `Retry-After`, without a tenant lookup (an unknown key gets 429, not 401, and the database is not queried). With forwarded headers disabled, `X-Forwarded-For` is ignored. With them enabled and the peer in `KnownNetworks`, varying the client-supplied entries to the left of the proxy's `X-Forwarded-For` entry doesn't change the partition; with the peer outside `KnownNetworks`, the header is ignored. `Enabled = true` with empty `KnownNetworks` fails at startup, and so does a `/0` range in `KnownNetworks` with `ForwardLimit` > 1.
 16c. **Concurrency limit:** with `ConcurrencyLimit.MaxRequests` chat completions in flight, one more → 503 `server_overloaded` with `Retry-After` and the OpenAI error body; nothing reserved, no upstream call, no `request_log` row, counted in `weir.requests`. The slot frees when a request ends (also when its client left). `/v1/models` is not limited. A limit ≤ 0 fails at startup.
+16d. **Slow body:** a chat completion body not received within `Timeouts.BodyReadSeconds`, or cut by Kestrel's minimum rate → 408 `request_timeout` with a log row, nothing reserved, no upstream call, and the concurrency slot is free for the next request; a body that arrives slowly but in time is accepted. A non-positive setting fails at startup.
 
 **Delivery**
 17. CI (GitHub Actions) runs format check, build and all tests on every push and PR.
@@ -433,7 +436,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 | 4 | Endpoint: provider and alias options, request validation and body limit, alias resolution, forwarding to a single target, `/v1/models` filtered by configured aliases; real model ids and prices | 2, 3, 4 |
 | 5 | Budget + usage log: estimator, reserve / settle / release, single transaction, day rollover, concurrency | 5–10 |
 | 6 | Fallback and circuit breaker | 11–15b |
-| 7 | Rate limiting: per tenant, per IP before authentication, forwarded headers (global concurrency limit added in the pre-deploy cleanup) | 16, 16b, 16c |
+| 7 | Rate limiting: per tenant, per IP before authentication, forwarded headers (global concurrency limit added in the pre-deploy cleanup) | 16, 16b, 16c, 16d |
 | 8 | Metrics and OpenTelemetry wiring (verify in the Aspire dashboard) | — |
 | 9 | MockProvider with control endpoint, added to the AppHost; k6 overhead measurement (§6) | — |
 | 10 | Dockerfile, deploy workflow (OIDC), budget alert, README, live `curl` | 18–20 |
@@ -469,7 +472,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 - **The breaker's view of cancelled attempts.** An attempt cut by the client leaving or by the overall deadline counts as a success sample (Polly records every outcome it isn't told to count as a failure). A half-open probe whose client leaves therefore closes the circuit without evidence that the provider recovered; the next failures reopen it.
 - **A re-reservation can answer 429 for a target that is skipped anyway.** After an attempt was billed at the estimate, Weir reserves again before it learns that the next target's circuit is open. With a tight budget the request ends with `429 budget_exceeded` instead of `502 upstream_unavailable` / `503 upstream_circuit_open`, and the reservation costs a database round trip for a call that never happens.
 - **Misleading `Retry-After` near the limit.** `budget_exceeded` points to the next UTC midnight even when only in-flight reservations block the request and would free up sooner.
-- **Memory per request is bounded, but 32 worst-case requests don't fit 512 MB.** Measured on 2026-12-23 (.NET 10, everything allocated on the request's thread while the body is parsed, estimated and serialized for the upstream call — an upper bound on what it holds, garbage included), at the defaults (4 MiB, 100,000 values, depth 64): 7–35 MiB depending on the shape, the most for text parts that reach both limits at once (`Worst_case_request_allocates_a_bounded_amount_of_memory` fails above 40 MiB). Before the value limit the same 4 MiB retained 120–280 MiB as a tree. Add the read buffer (up to ~7 MiB with the growth copies it leaves behind) and the response side (2 × `MaxResponseBodyBytes` = 8 MiB, plus `JsonDocument` metadata when `usage` is read, ~12 bytes per value; providers are ours, not clients'): **~50 MiB per worst-case request**. `ConcurrencyLimit.MaxRequests` × that is ~1.6 GiB at the default 32 — far more than a ~512 MB Render free instance (ADR-0005), though only if every request in flight is worst-case at once; ordinary requests cost a few MiB. For a 512 MB instance set `MaxRequests` to about 8 (~400 MiB worst case). The limit also makes a slow client expensive for everyone: an authenticated client that uploads its body or reads the answer slowly (Kestrel's minimum data rate is 240 bytes/s) holds a slot all that time, so a single tenant with `MaxRequests` such connections, or whose requests hang upstream, can take every slot and every other tenant gets 503 (no per-tenant share, no body-read deadline yet: open questions).
+- **Memory per request is bounded, but 32 worst-case requests don't fit 512 MB.** Measured on 2026-12-23 (.NET 10, everything allocated on the request's thread while the body is parsed, estimated and serialized for the upstream call — an upper bound on what it holds, garbage included), at the defaults (4 MiB, 100,000 values, depth 64): 7–35 MiB depending on the shape, the most for text parts that reach both limits at once (`Worst_case_request_allocates_a_bounded_amount_of_memory` fails above 40 MiB). Before the value limit the same 4 MiB retained 120–280 MiB as a tree. Add the read buffer (up to ~7 MiB with the growth copies it leaves behind) and the response side (2 × `MaxResponseBodyBytes` = 8 MiB, plus `JsonDocument` metadata when `usage` is read, ~12 bytes per value; providers are ours, not clients'): **~50 MiB per worst-case request**. `ConcurrencyLimit.MaxRequests` × that is ~1.6 GiB at the default 32 — far more than a ~512 MB Render free instance (ADR-0005), though only if every request in flight is worst-case at once; ordinary requests cost a few MiB. For a 512 MB instance set `MaxRequests` to about 8 (~400 MiB worst case). **One tenant can still take every slot.** Slow uploads are cut after `Timeouts.BodyReadSeconds` (§5.3), but a tenant whose requests hang upstream holds a slot for up to `Timeouts.OverallSeconds` (60 s) each, and a slow reader of large responses holds one while it reads. With `MaxRequests` such requests in flight, every other tenant gets 503. There is no per-tenant share of the slots (accepted for v0: tenants are few and known).
 - **Revocation delay.** A deactivated key works for up to 60 s (tenant cache).
 - **Rate-limit changes need a restart.** A limiter partition keeps the `rpm_limit` it was created with, until a restart or until the tenant has been idle long enough for the partition to be dropped.
 - **Unauthenticated traffic.** A per-IP limit runs before authentication (§5.3), so one client can cost at most `IpRateLimit.PermitsPerMinute` key lookups a minute. A flood spread across many IPs (a botnet) still costs one database lookup per distinct key beyond the negative cache, which is size-limited on purpose (an unbounded negative cache is a memory DoS vector); the tenant lookup timeout (§5.2) bounds how long each one waits.

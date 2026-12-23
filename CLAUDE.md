@@ -60,6 +60,7 @@ Read these before working:
 - Use `TimeProvider` for all time, so day boundaries are testable.
   - Exception: the BCL rate limiters (`System.Threading.RateLimiting`) keep their own clock and take no `TimeProvider`. Rate-limit tests exhaust a small bucket instead of moving time.
   - Exception: the database statement timeouts (`Weir:Budget:TimeoutSeconds`: `BudgetStore` reserve / settle / release, `RequestLogWriter`) run on the real clock on purpose. They guard against a real database that hangs; on the app's clock a test that fakes time would make them never fire, and the statement would hang the test. Tests that need them to fire set 1 s and hold a real row lock (`Settle_gives_up_after_its_timeout_and_changes_nothing`).
+  - Exception: Kestrel's `MinRequestBodyDataRate` (`Weir:Timeouts:MinRequestBodyBytesPerSecond`) runs on Kestrel's own heartbeat and takes no `TimeProvider`; the test server has no Kestrel, so tests check the configured value and simulate the 408 with a body stream that fails like Kestrel's. The body-read deadline (`BodyReadSeconds`) does use `TimeProvider`.
   - Exception: `SocketsHttpHandler.ConnectTimeout` (`Weir:Timeouts:ConnectSeconds`) keeps the handler's own clock and takes no `TimeProvider`. The connect test sets 0.2 s of real time against a `ConnectCallback` that never completes. It doesn't cut a system DNS lookup that is already running (SPEC §5.5).
 - All timeouts and circuit-breaker settings come from configuration (SPEC §5.5).
 - Errors returned to clients use the OpenAI error shape (SPEC §5.1).

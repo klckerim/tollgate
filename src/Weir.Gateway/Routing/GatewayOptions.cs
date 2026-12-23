@@ -94,7 +94,21 @@ public sealed class TimeoutOptions
     /// </summary>
     public double ConnectSeconds { get; set; } = 5;
 
+    /// <summary>
+    /// Receiving a chat completion's request body, from the first read to the last byte. A slower body gets a 408 and
+    /// frees its concurrency slot (SPEC §5.3). Measured with the app's <see cref="TimeProvider"/>.
+    /// </summary>
+    public double BodyReadSeconds { get; set; } = 15;
+
+    /// <summary>
+    /// Kestrel's <c>MinRequestBodyDataRate</c> for every request: a body that arrives slower than this, after Kestrel's
+    /// 5 s grace period, is cut with a 408 before <see cref="BodyReadSeconds"/> runs out (SPEC §5.3).
+    /// </summary>
+    public double MinRequestBodyBytesPerSecond { get; set; } = 16 * 1024;
+
     public TimeSpan Attempt => TimeSpan.FromSeconds(AttemptSeconds);
+
+    public TimeSpan BodyRead => TimeSpan.FromSeconds(BodyReadSeconds);
 
     public TimeSpan Connect => TimeSpan.FromSeconds(ConnectSeconds);
 

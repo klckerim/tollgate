@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
@@ -89,7 +90,30 @@ public sealed class BudgetGateway(
             new StringContent(body, Encoding.UTF8, "application/json"),
             cancellationToken ?? CancellationToken);
 
+    public Task<HttpResponseMessage> PostAsync(HttpContent content) =>
+        client.PostAsync("/v1/chat/completions", content, CancellationToken);
+
     public Task<HttpResponseMessage> GetAsync(string path) => client.GetAsync(path, CancellationToken);
+
+    /// <summary>
+    /// A finished request's concurrency slot is freed once its middleware unwinds, a moment after its response and log
+    /// row: retry a 503 for a short while instead of racing it.
+    /// </summary>
+    public async Task<HttpResponseMessage> WaitForNonOverloadedAsync()
+    {
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            var response = await PostAsync();
+            if (response.StatusCode != HttpStatusCode.ServiceUnavailable || deadline.Elapsed > WaitLimit)
+            {
+                return response;
+            }
+
+            response.Dispose();
+            await Task.Delay(20, CancellationToken);
+        }
+    }
 
     /// <summary>The app's own estimate for <paramref name="body"/>.</summary>
     public long Estimate(string body) => EstimateParts(body).Total;
