@@ -22,6 +22,18 @@ public sealed class GatewayOptions
     public long MaxRequestBodyBytes { get; set; } = 4 * 1024 * 1024;
 
     /// <summary>
+    /// A request body with more JSON values (objects, arrays, strings, numbers, literals) gets a 400, before it is
+    /// parsed into a tree: the tree's size depends on the number of values, not on the bytes (SPEC §5.1, §12).
+    /// </summary>
+    public long MaxRequestJsonValues { get; set; } = 100_000;
+
+    /// <summary>
+    /// A request body nested deeper gets a 400 (SPEC §5.1). At most 64, the depth System.Text.Json serializes by
+    /// default: the body is serialized again for every upstream attempt.
+    /// </summary>
+    public int MaxRequestJsonDepth { get; set; } = 64;
+
+    /// <summary>
     /// Larger (decompressed) provider responses fail the attempt, so a misbehaving provider can't exhaust memory.
     /// 4 MiB: far above any real non-streaming completion, small enough that the concurrency limit × this stays within
     /// a small instance's memory (SPEC §5.1, §12).

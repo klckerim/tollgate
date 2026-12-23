@@ -79,7 +79,11 @@ public sealed partial class ChatCompletionHandler(
                 $"The request body is larger than {limit} bytes."));
         }
 
-        if (!ChatRequest.TryParse(body.Value, out var request, out var invalid))
+        if (!ChatRequest.TryParse(
+                body.Value,
+                new JsonShapeLimits(options.Value.MaxRequestJsonValues, options.Value.MaxRequestJsonDepth),
+                out var request,
+                out var invalid))
         {
             return await RejectAsync(call, invalid);
         }

@@ -105,6 +105,28 @@ public sealed class GatewayOptionsTests
         AssertFails(options, "MaxRequestBodyBytes");
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Max_request_json_values_must_be_positive(long values)
+    {
+        var options = ValidOptions();
+        options.MaxRequestJsonValues = values;
+
+        AssertFails(options, "MaxRequestJsonValues");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(65)]
+    public void Max_request_json_depth_must_be_serializable(int depth)
+    {
+        var options = ValidOptions();
+        options.MaxRequestJsonDepth = depth;
+
+        AssertFails(options, "MaxRequestJsonDepth");
+    }
+
     [Fact]
     public void Max_response_body_must_be_positive()
     {

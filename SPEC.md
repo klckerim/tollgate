@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.21 · Owner: Kerim · Last updated: 2026-12-23
+Status: Draft v0.22 · Owner: Kerim · Last updated: 2026-12-23
 
 ---
 
@@ -89,6 +89,7 @@ Health endpoints are mapped in **all** environments (the Aspire ServiceDefaults 
 Request handling:
 - A body larger than `MaxRequestBodyBytes` (config, default 4 MiB) → 413.
 - Parse the body with `System.Text.Json` (`JsonNode`) and keep unknown fields untouched.
+- Before the tree is built, one pass with `Utf8JsonReader` counts the body's JSON values (every object, array, string, number and literal; property names don't count) and its nesting depth. More than `MaxRequestJsonValues` (config, default 100,000) values or nesting deeper than `MaxRequestJsonDepth` (config, default 64, at most 64: the body is serialized again for every upstream attempt, and System.Text.Json serializes 64 levels by default) → 400. Why: the tree costs ~100–250 bytes per value whatever the value holds, so its size follows the number of values, not the bytes; without the limit a 4 MiB body of tiny values became a 120–280 MiB tree (§12). 100,000 is well above legitimate large requests: 2,000 messages with tool calls plus 128 tool definitions are ~40,000 values (tested).
 - Per attempt, replace `model` (the alias) with the target's real model id.
 - Completion budget for the estimate = (`max_completion_tokens` ?? `max_tokens` ?? `DefaultCompletionReserve` (config, default 512)) × `n` (default 1), saturating instead of overflowing. v0 does **not** inject a limit into the upstream request (see §13).
 - `max_completion_tokens`, `max_tokens` and `n` must each be absent, `null` or a positive integer (a JSON number without fraction or exponent that fits 64 bits); anything else → 400. Both limits are checked even when one wins: the body goes upstream unchanged, and a value Weir ignored could still be honoured by a lenient provider.
@@ -104,7 +105,7 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 
 | Status | `type` | `code` | When |
 |---|---|---|---|
-| 400 | `invalid_request_error` | `invalid_request` | Malformed JSON (including a string with an unpaired surrogate escape such as `\ud800`, which can be neither counted nor forwarded), missing `model` or `messages`, an invalid `max_completion_tokens` / `max_tokens` / `n` (§5.1), or a single request whose estimate exceeds the tenant's whole daily limit |
+| 400 | `invalid_request_error` | `invalid_request` | Malformed JSON (including a string with an unpaired surrogate escape such as `\ud800`, which can be neither counted nor forwarded), more than `MaxRequestJsonValues` JSON values or nesting deeper than `MaxRequestJsonDepth`, missing `model` or `messages`, an invalid `max_completion_tokens` / `max_tokens` / `n` (§5.1), or a single request whose estimate exceeds the tenant's whole daily limit |
 | 400 | `invalid_request_error` | `stream_not_supported` | `stream: true` (v0) |
 | 401 | `authentication_error` | `invalid_api_key` | Missing, unknown or inactive key |
 | 403 | `permission_error` | `model_not_allowed` | Alias exists but is not allowed for this tenant |
@@ -244,6 +245,8 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
     "DefaultCompletionReserve": 512,
     "EstimatorExactCountMaxChars": 262144,
     "MaxRequestBodyBytes": 4194304,
+    "MaxRequestJsonValues": 100000,
+    "MaxRequestJsonDepth": 64,
     "MaxResponseBodyBytes": 4194304,
     "TenantCache": { "TtlSeconds": 60, "NegativeTtlSeconds": 10, "NegativeSizeLimit": 10000, "LookupTimeoutSeconds": 2 },
     "IpRateLimit": { "PermitsPerMinute": 300 },
@@ -347,7 +350,7 @@ Integration tests: WebApplicationFactory + Testcontainers PostgreSQL + in-proces
 **Auth and request validation**
 1. Missing / unknown / inactive key → 401 `invalid_api_key`. Database unreachable on a tenant-cache miss → 503 `service_unavailable`.
 2. Unknown alias → 404 `model_not_found`; alias not allowed → 403 `model_not_allowed`; `GET /v1/models` lists only the tenant's aliases.
-3. Malformed JSON or missing `model`/`messages` → 400 `invalid_request`; `stream: true` → 400 `stream_not_supported`; body over `MaxRequestBodyBytes` → 413 `payload_too_large`.
+3. Malformed JSON, missing `model`/`messages`, or a body over `MaxRequestJsonValues` values or `MaxRequestJsonDepth` levels → 400 `invalid_request` (the shape check runs before the tree is built); `stream: true` → 400 `stream_not_supported`; body over `MaxRequestBodyBytes` → 413 `payload_too_large`.
 4. The upstream request carries the provider's key and never the client's key; only allow-listed headers are forwarded; `model` is rewritten to the target model id; unknown body fields arrive unchanged.
 
 **Budget and usage log**
@@ -466,7 +469,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 - **The breaker's view of cancelled attempts.** An attempt cut by the client leaving or by the overall deadline counts as a success sample (Polly records every outcome it isn't told to count as a failure). A half-open probe whose client leaves therefore closes the circuit without evidence that the provider recovered; the next failures reopen it.
 - **A re-reservation can answer 429 for a target that is skipped anyway.** After an attempt was billed at the estimate, Weir reserves again before it learns that the next target's circuit is open. With a tight budget the request ends with `429 budget_exceeded` instead of `502 upstream_unavailable` / `503 upstream_circuit_open`, and the reservation costs a database round trip for a call that never happens.
 - **Misleading `Retry-After` near the limit.** `budget_exceeded` points to the next UTC midnight even when only in-flight reservations block the request and would free up sooner.
-- **Memory: the concurrency limit bounds the number of requests, not what one request can cost.** The response side is small and bounded: about 2 × `MaxResponseBodyBytes` per request (the read buffer and its copy), so 32 × 2 × 4 MiB = 256 MiB at the defaults. The request side is not: the body is parsed into a `JsonNode` tree, whose size depends on the number of JSON values, not on the bytes. Measured on 2026-12-23 (.NET 10, retained heap after parsing and walking `messages` as the estimator does): a 4 MiB body of 2 million tiny values (`"messages":[0,0,…]`) retains ~196 MiB, 1.4 million empty objects ~284 MiB, and 123,000 ordinary small messages (`{"role":"user","content":"hello"}`) ~89 MiB. A body with a few large texts costs about its own size, plus the UTF-16 copy of the text (~2×). So two or three such requests at once can exhaust a ~512 MB Render free instance (ADR-0005) whatever `ConcurrencyLimit.MaxRequests` is, and any tenant key can send them (the alias check runs before the estimate). Open question: cap the number of messages and array elements before the tree is built, lower `MaxRequestBodyBytes`, or parse without a node tree. Until then, don't size an instance on the concurrency limit alone. The limit also makes a slow client expensive for everyone: an authenticated client that uploads its body or reads the answer slowly (Kestrel's minimum data rate is 240 bytes/s) holds a slot all that time, so a single tenant with `MaxRequests` such connections, or whose requests hang upstream, can take every slot and every other tenant gets 503 (no per-tenant share, no body-read deadline yet: open questions).
+- **Memory per request is bounded, but 32 worst-case requests don't fit 512 MB.** Measured on 2026-12-23 (.NET 10, everything allocated on the request's thread while the body is parsed, estimated and serialized for the upstream call — an upper bound on what it holds, garbage included), at the defaults (4 MiB, 100,000 values, depth 64): 7–35 MiB depending on the shape, the most for text parts that reach both limits at once (`Worst_case_request_allocates_a_bounded_amount_of_memory` fails above 40 MiB). Before the value limit the same 4 MiB retained 120–280 MiB as a tree. Add the read buffer (up to ~7 MiB with the growth copies it leaves behind) and the response side (2 × `MaxResponseBodyBytes` = 8 MiB, plus `JsonDocument` metadata when `usage` is read, ~12 bytes per value; providers are ours, not clients'): **~50 MiB per worst-case request**. `ConcurrencyLimit.MaxRequests` × that is ~1.6 GiB at the default 32 — far more than a ~512 MB Render free instance (ADR-0005), though only if every request in flight is worst-case at once; ordinary requests cost a few MiB. For a 512 MB instance set `MaxRequests` to about 8 (~400 MiB worst case). The limit also makes a slow client expensive for everyone: an authenticated client that uploads its body or reads the answer slowly (Kestrel's minimum data rate is 240 bytes/s) holds a slot all that time, so a single tenant with `MaxRequests` such connections, or whose requests hang upstream, can take every slot and every other tenant gets 503 (no per-tenant share, no body-read deadline yet: open questions).
 - **Revocation delay.** A deactivated key works for up to 60 s (tenant cache).
 - **Rate-limit changes need a restart.** A limiter partition keeps the `rpm_limit` it was created with, until a restart or until the tenant has been idle long enough for the partition to be dropped.
 - **Unauthenticated traffic.** A per-IP limit runs before authentication (§5.3), so one client can cost at most `IpRateLimit.PermitsPerMinute` key lookups a minute. A flood spread across many IPs (a botnet) still costs one database lookup per distinct key beyond the negative cache, which is size-limited on purpose (an unbounded negative cache is a memory DoS vector); the tenant lookup timeout (§5.2) bounds how long each one waits.

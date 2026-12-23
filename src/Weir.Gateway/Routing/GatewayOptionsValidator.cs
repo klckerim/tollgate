@@ -7,6 +7,7 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
 {
     /// <summary>Kestrel's default <c>MaxRequestBodySize</c>; above it Kestrel rejects the body before Weir sees it.</summary>
     private const long KestrelMaxRequestBodyBytes = 30_000_000;
+    private const int MaxSerializableDepth = 64;
 
     /// <summary>An hour: anything longer is a misconfiguration, not a timeout.</summary>
     private const double MaxTimeoutSeconds = 3600;
@@ -87,6 +88,16 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
         if (options.MaxRequestBodyBytes is <= 0 or > KestrelMaxRequestBodyBytes)
         {
             errors.Add($"Weir:MaxRequestBodyBytes must be between 1 and {KestrelMaxRequestBodyBytes} (Kestrel's limit).");
+        }
+
+        if (options.MaxRequestJsonValues <= 0)
+        {
+            errors.Add("Weir:MaxRequestJsonValues must be positive.");
+        }
+
+        if (options.MaxRequestJsonDepth is <= 0 or > MaxSerializableDepth)
+        {
+            errors.Add($"Weir:MaxRequestJsonDepth must be between 1 and {MaxSerializableDepth} (System.Text.Json's default serialization depth).");
         }
 
         if (options.MaxResponseBodyBytes is <= 0 or > int.MaxValue)
