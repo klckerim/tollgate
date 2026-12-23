@@ -22,9 +22,23 @@ public sealed class GatewayOptions
     public long MaxRequestBodyBytes { get; set; } = 4 * 1024 * 1024;
 
     /// <summary>
-    /// Larger (decompressed) provider responses fail the attempt, so a misbehaving provider can't exhaust memory.
+    /// A request body with more JSON values (objects, arrays, strings, numbers, literals) gets a 400, before it is
+    /// parsed into a tree: the tree's size depends on the number of values, not on the bytes (SPEC §5.1, §12).
     /// </summary>
-    public long MaxResponseBodyBytes { get; set; } = 16 * 1024 * 1024;
+    public long MaxRequestJsonValues { get; set; } = 100_000;
+
+    /// <summary>
+    /// A request body nested deeper gets a 400 (SPEC §5.1). At most 64, the depth System.Text.Json serializes by
+    /// default: the body is serialized again for every upstream attempt.
+    /// </summary>
+    public int MaxRequestJsonDepth { get; set; } = 64;
+
+    /// <summary>
+    /// Larger (decompressed) provider responses fail the attempt, so a misbehaving provider can't exhaust memory.
+    /// 4 MiB: far above any real non-streaming completion, small enough that the concurrency limit × this stays within
+    /// a small instance's memory (SPEC §5.1, §12).
+    /// </summary>
+    public long MaxResponseBodyBytes { get; set; } = 4 * 1024 * 1024;
 
     /// <summary>
     /// Completion tokens reserved when the request sets neither <c>max_completion_tokens</c> nor <c>max_tokens</c>
@@ -62,8 +76,9 @@ public sealed class CircuitBreakerOptions
 }
 
 /// <summary>
-/// Seconds as fractional numbers, so tests can use small values. Both are measured with the app's
-/// <see cref="TimeProvider"/>.
+/// Seconds as fractional numbers, so tests can use small values. Attempt and overall are measured with the app's
+/// <see cref="TimeProvider"/>; connect is <see cref="System.Net.Http.SocketsHttpHandler.ConnectTimeout"/>, which keeps
+/// its own clock.
 /// </summary>
 public sealed class TimeoutOptions
 {
@@ -73,7 +88,29 @@ public sealed class TimeoutOptions
     /// <summary>All attempts of one request together; when it expires the request ends with a 502.</summary>
     public double OverallSeconds { get; set; } = 60;
 
+    /// <summary>
+    /// Setting up a connection (DNS, TCP, TLS), inside the attempt. The request body isn't sent before the connection
+    /// exists, so a connect that times out is released and falls back (ADR-0003) without using up the whole attempt.
+    /// </summary>
+    public double ConnectSeconds { get; set; } = 5;
+
+    /// <summary>
+    /// Receiving a chat completion's request body, from the first read to the last byte. A slower body gets a 408 and
+    /// frees its concurrency slot (SPEC §5.3). Measured with the app's <see cref="TimeProvider"/>.
+    /// </summary>
+    public double BodyReadSeconds { get; set; } = 15;
+
+    /// <summary>
+    /// Kestrel's <c>MinRequestBodyDataRate</c> for every request: a body that arrives slower than this, after Kestrel's
+    /// 5 s grace period, is cut with a 408 before <see cref="BodyReadSeconds"/> runs out (SPEC §5.3).
+    /// </summary>
+    public double MinRequestBodyBytesPerSecond { get; set; } = 16 * 1024;
+
     public TimeSpan Attempt => TimeSpan.FromSeconds(AttemptSeconds);
+
+    public TimeSpan BodyRead => TimeSpan.FromSeconds(BodyReadSeconds);
+
+    public TimeSpan Connect => TimeSpan.FromSeconds(ConnectSeconds);
 
     public TimeSpan Overall => TimeSpan.FromSeconds(OverallSeconds);
 }

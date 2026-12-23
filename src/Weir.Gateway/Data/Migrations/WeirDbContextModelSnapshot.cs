@@ -117,6 +117,11 @@ namespace Weir.Gateway.Data.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("tenant_id");
 
+                    b.Property<string>("TraceId")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("trace_id");
+
                     b.Property<bool>("UsageEstimated")
                         .HasColumnType("boolean")
                         .HasColumnName("usage_estimated");

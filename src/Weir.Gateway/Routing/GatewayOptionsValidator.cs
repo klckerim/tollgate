@@ -7,6 +7,7 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
 {
     /// <summary>Kestrel's default <c>MaxRequestBodySize</c>; above it Kestrel rejects the body before Weir sees it.</summary>
     private const long KestrelMaxRequestBodyBytes = 30_000_000;
+    private const int MaxSerializableDepth = 64;
 
     /// <summary>An hour: anything longer is a misconfiguration, not a timeout.</summary>
     private const double MaxTimeoutSeconds = 3600;
@@ -26,6 +27,12 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
                 || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
             {
                 errors.Add($"Weir:Providers:{provider}:BaseUrl must be an absolute http(s) URL.");
+            }
+            else if (uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
+            {
+                // A credential belongs in ApiKey, which goes into a header. HttpClient's logs and spans carry the
+                // request URI, so user info or a `?key=` in BaseUrl would reach the telemetry export.
+                errors.Add($"Weir:Providers:{provider}:BaseUrl must not contain user info, a query or a fragment; put the key in ApiKey.");
             }
             else if (uri.Scheme == Uri.UriSchemeHttp && !string.IsNullOrEmpty(settings.ApiKey) && !uri.IsLoopback)
             {
@@ -83,6 +90,16 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
             errors.Add($"Weir:MaxRequestBodyBytes must be between 1 and {KestrelMaxRequestBodyBytes} (Kestrel's limit).");
         }
 
+        if (options.MaxRequestJsonValues <= 0)
+        {
+            errors.Add("Weir:MaxRequestJsonValues must be positive.");
+        }
+
+        if (options.MaxRequestJsonDepth is <= 0 or > MaxSerializableDepth)
+        {
+            errors.Add($"Weir:MaxRequestJsonDepth must be between 1 and {MaxSerializableDepth} (System.Text.Json's default serialization depth).");
+        }
+
         if (options.MaxResponseBodyBytes is <= 0 or > int.MaxValue)
         {
             errors.Add("Weir:MaxResponseBodyBytes must be between 1 and 2147483647.");
@@ -112,6 +129,21 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
             // Otherwise the deadline always cuts a hanging attempt first. That isn't the provider's failure, so the
             // breaker would never open for a provider that hangs.
             errors.Add("Weir:Timeouts:OverallSeconds must be greater than Weir:Timeouts:AttemptSeconds.");
+        }
+
+        if (options.Timeouts.ConnectSeconds is not (> 0 and <= MaxTimeoutSeconds))
+        {
+            errors.Add($"Weir:Timeouts:ConnectSeconds must be greater than 0 and at most {MaxTimeoutSeconds}.");
+        }
+
+        if (options.Timeouts.BodyReadSeconds is not (> 0 and <= MaxTimeoutSeconds))
+        {
+            errors.Add($"Weir:Timeouts:BodyReadSeconds must be greater than 0 and at most {MaxTimeoutSeconds}.");
+        }
+
+        if (options.Timeouts.MinRequestBodyBytesPerSecond is not > 0)
+        {
+            errors.Add("Weir:Timeouts:MinRequestBodyBytesPerSecond must be positive.");
         }
 
         // Polly's own limits: it refuses smaller windows and throughputs.

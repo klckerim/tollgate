@@ -1,7 +1,7 @@
 using System.Net;
+using Microsoft.Extensions.Time.Testing;
 using Weir.Gateway.Usage;
 using Weir.Tests.Infrastructure;
-using ManualClock = Microsoft.Extensions.Time.Testing.FakeTimeProvider;
 
 namespace Weir.Tests.Integration;
 
@@ -159,7 +159,7 @@ public sealed class UsageMetricsTests(PostgresFixture postgres) : IDisposable
     {
         // The primary times out at 0.4 s (billed, fallback); the deadline at 0.7 s cuts the secondary off mid-call.
         // The test drives the gateway's timers (TimeoutTests explains why).
-        var clock = new ManualClock(BudgetGateway.Now);
+        var clock = new FakeTimeProvider(BudgetGateway.Now);
         var primaryCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondaryCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var primary = new FakeProvider().Hang(primaryCalled);

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
@@ -47,7 +48,8 @@ public sealed class BudgetGateway(
         FakeProvider? secondary = null,
         TimeProvider? clock = null,
         int? maxPoolSize = null,
-        string[]? aliases = null)
+        string[]? aliases = null,
+        Action<IServiceCollection>? configureServices = null)
     {
         var connectionString = await postgres.CreateMigratedDatabaseAsync(CancellationToken);
         // The test databases are unpooled (PostgresFixture). A burst test pools the gateway's own connections instead,
@@ -67,11 +69,12 @@ public sealed class BudgetGateway(
         var app = new WeirAppFactory(
             appConnectionString,
             settings ?? Settings(),
-            clock ?? new FakeTimeProvider(Now),
+            clock ?? new FixedDateClock(Now),
             // A null primary keeps the real SocketsHttpHandler, for tests against a loopback server.
             primary is null
                 ? new Dictionary<string, FakeProvider> { ["secondary"] = secondary ?? new FakeProvider() }
-                : new Dictionary<string, FakeProvider> { ["primary"] = primary, ["secondary"] = secondary ?? new FakeProvider() });
+                : new Dictionary<string, FakeProvider> { ["primary"] = primary, ["secondary"] = secondary ?? new FakeProvider() },
+            configureServices);
         return new BudgetGateway(
             app, AuthenticationTests.ClientWithKey(app, key), connectionString, tenantId,
             pooledConnectionString: maxPoolSize is null ? null : appConnectionString);
@@ -86,6 +89,33 @@ public sealed class BudgetGateway(
             "/v1/chat/completions",
             new StringContent(body, Encoding.UTF8, "application/json"),
             cancellationToken ?? CancellationToken);
+
+    public Task<HttpResponseMessage> PostAsync(HttpContent content) =>
+        client.PostAsync("/v1/chat/completions", content, CancellationToken);
+
+    public Task<HttpResponseMessage> GetAsync(string path) => client.GetAsync(path, CancellationToken);
+
+    public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request) => client.SendAsync(request, CancellationToken);
+
+    /// <summary>
+    /// A finished request's concurrency slot is freed once its middleware unwinds, a moment after its response and log
+    /// row: retry a 503 for a short while instead of racing it.
+    /// </summary>
+    public async Task<HttpResponseMessage> WaitForNonOverloadedAsync()
+    {
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            var response = await PostAsync();
+            if (response.StatusCode != HttpStatusCode.ServiceUnavailable || deadline.Elapsed > WaitLimit)
+            {
+                return response;
+            }
+
+            response.Dispose();
+            await Task.Delay(20, CancellationToken);
+        }
+    }
 
     /// <summary>The app's own estimate for <paramref name="body"/>.</summary>
     public long Estimate(string body) => EstimateParts(body).Total;

@@ -174,6 +174,25 @@ public sealed class ChatCompletionsValidationTests(PostgresFixture postgres)
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
+    [Fact]
+    public async Task Body_with_more_json_values_than_the_limit_returns_400_with_a_log_row_and_no_reservation()
+    {
+        var primary = new FakeProvider();
+        var settings = BudgetGateway.Settings();
+        settings["Weir:MaxRequestJsonValues"] = "20";
+        await using var gateway = await BudgetGateway.StartAsync(postgres, primary, settings: settings);
+        var messages = string.Join(",", Enumerable.Repeat("""{"role":"user","content":"hi"}""", 10));
+
+        using var response = await gateway.PostAsync($$"""{"model":"fast","messages":[{{messages}}]}""");
+
+        await OpenAiErrorAssert.HasErrorAsync(response, HttpStatusCode.BadRequest, "invalid_request_error", "invalid_request");
+        Assert.Empty(primary.Requests);
+        Assert.Null(await gateway.FindUsageAsync());
+        var row = Assert.Single(await gateway.LogRowsAsync());
+        Assert.Equal("invalid_request", row.ErrorCode);
+        Assert.Null(row.Alias);
+    }
+
     private async Task<Gateway> StartAsync(string[]? allowedAliases = null, long? maxBodyBytes = null)
     {
         var connectionString = await postgres.CreateMigratedDatabaseAsync(CancellationToken);

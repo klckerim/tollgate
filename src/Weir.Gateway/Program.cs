@@ -28,6 +28,7 @@ builder.AddRateLimiting();
 
 var app = builder.Build();
 
+app.UseRequestId();
 app.UseTrustedForwardedHeaders();
 app.UseRequestMetrics();
 app.UseOpenAiErrorHandler();
@@ -35,6 +36,7 @@ app.UseClientIpRateLimit();
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseTenantRateLimit();
+app.UseChatCompletionConcurrencyLimit();
 
 app.MapHealthEndpoints();
 app.MapV1Endpoints();

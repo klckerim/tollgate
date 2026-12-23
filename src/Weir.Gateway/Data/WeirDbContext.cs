@@ -42,6 +42,7 @@ public sealed class WeirDbContext(DbContextOptions<WeirDbContext> options) : DbC
         {
             log.ToTable("request_log");
             log.Property(l => l.CostUsd).HasColumnType("numeric");
+            log.Property(l => l.TraceId).HasMaxLength(32);
             log.HasIndex(l => new { l.TenantId, l.CreatedAt });
             log.HasOne<Tenant>().WithMany().HasForeignKey(l => l.TenantId).OnDelete(DeleteBehavior.Restrict);
         });

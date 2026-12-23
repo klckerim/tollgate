@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Options;
@@ -73,14 +74,22 @@ public sealed class ProviderForwarder(
     TimeProvider timeProvider,
     ResiliencePipelineProvider<string> pipelines)
 {
+    // The default encoder escapes HTML-sensitive and non-ASCII characters as \uXXXX: up to 6 bytes for 1, so a 4 MiB
+    // body of '<' became a 24 MiB upstream payload. The body is JSON for an API, never HTML, so nothing needs escaping
+    // beyond what JSON itself requires (SPEC §12).
+    private static readonly JsonSerializerOptions UpstreamJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
     /// <summary>Rewrites <c>model</c> to the target's model id and serializes the body for one attempt.</summary>
     public UpstreamAttempt Prepare(RouteTarget target, JsonObject body)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(body);
         body["model"] = target.Model;
-        return new UpstreamAttempt(target, JsonSerializer.SerializeToUtf8Bytes(body));
+        return new UpstreamAttempt(target, Serialize(body));
     }
+
+    /// <summary>The bytes an attempt sends: compact JSON, non-ASCII text as raw UTF-8.</summary>
+    public static byte[] Serialize(JsonObject body) => JsonSerializer.SerializeToUtf8Bytes(body, UpstreamJson);
 
     /// <summary>
     /// Posts the attempt to <c>chat/completions</c> with the provider's key; only allow-listed headers are sent

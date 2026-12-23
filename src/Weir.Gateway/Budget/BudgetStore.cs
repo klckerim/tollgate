@@ -34,12 +34,12 @@ public sealed class BudgetStore(WeirDbContext db, TimeProvider timeProvider, IOp
                <= (SELECT t.daily_token_limit FROM tenants t WHERE t.id = u.tenant_id)
         """;
 
-    // $1–$15: the usage-log row, filled in from `changed` so it exists only if the budget row was updated.
+    // $1–$16: the usage-log row, filled in from `changed` so it exists only if the budget row was updated.
     private const string InsertLogFromChanged = """
         INSERT INTO request_log (tenant_id, alias, provider, model, status_code, error_code, prompt_tokens,
                                  completion_tokens, estimated_tokens, usage_estimated, cost_usd, latency_ms,
-                                 attempts, fallback_used, created_at)
-        SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+                                 attempts, fallback_used, created_at, trace_id)
+        SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
         FROM   changed
         """;
 
@@ -48,10 +48,10 @@ public sealed class BudgetStore(WeirDbContext db, TimeProvider timeProvider, IOp
     private const string SettleSql = $"""
         WITH changed AS (
             UPDATE daily_usage AS u
-            SET    reserved_tokens = u.reserved_tokens - $17,
-                   used_tokens     = u.used_tokens + LEAST($18, 9223372036854775807 - u.used_tokens)
+            SET    reserved_tokens = u.reserved_tokens - $18,
+                   used_tokens     = u.used_tokens + LEAST($19, 9223372036854775807 - u.used_tokens)
             FROM   tenants t
-            WHERE  u.tenant_id = $1 AND u.day = $16 AND t.id = u.tenant_id
+            WHERE  u.tenant_id = $1 AND u.day = $17 AND t.id = u.tenant_id
             RETURNING GREATEST(0, t.daily_token_limit::numeric - u.used_tokens - u.reserved_tokens)::bigint AS remaining
         ), logged AS (
             {InsertLogFromChanged}
@@ -70,8 +70,8 @@ public sealed class BudgetStore(WeirDbContext db, TimeProvider timeProvider, IOp
     private const string ReleaseSql = $"""
         WITH changed AS (
             UPDATE daily_usage
-            SET    reserved_tokens = reserved_tokens - $17
-            WHERE  tenant_id = $1 AND day = $16
+            SET    reserved_tokens = reserved_tokens - $18
+            WHERE  tenant_id = $1 AND day = $17
             RETURNING 1
         ), logged AS (
             {InsertLogFromChanged}
@@ -200,7 +200,7 @@ public sealed class BudgetStore(WeirDbContext db, TimeProvider timeProvider, IOp
         }
     }
 
-    /// <summary>$1–$15 the log row, $16 day, $17 estimate, then <paramref name="extra"/> from $18.</summary>
+    /// <summary>$1–$16 the log row, $17 day, $18 estimate, then <paramref name="extra"/> from $19.</summary>
     private NpgsqlCommand LoggedCommand(string sql, Reservation reservation, RequestLog log, params NpgsqlParameter[] extra)
     {
         ArgumentNullException.ThrowIfNull(reservation);
@@ -228,6 +228,7 @@ public sealed class BudgetStore(WeirDbContext db, TimeProvider timeProvider, IOp
                 Int(log.Attempts),
                 new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = log.FallbackUsed },
                 new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = timeProvider.GetUtcNow() },
+                Text(log.TraceId),
                 Date(reservation.Day),
                 BigInt(reservation.Estimate),
                 .. extra,

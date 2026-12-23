@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.12 · Owner: Kerim · Last updated: 2026-12-22
+Status: Draft v0.25 · Owner: Kerim · Last updated: 2026-12-23
 
 ---
 
@@ -89,26 +89,29 @@ Health endpoints are mapped in **all** environments (the Aspire ServiceDefaults 
 Request handling:
 - A body larger than `MaxRequestBodyBytes` (config, default 4 MiB) → 413.
 - Parse the body with `System.Text.Json` (`JsonNode`) and keep unknown fields untouched.
-- Per attempt, replace `model` (the alias) with the target's real model id.
+- Before the tree is built, one pass with `Utf8JsonReader` counts the body's JSON values (every object, array, string, number and literal; property names don't count) and its nesting depth. More than `MaxRequestJsonValues` (config, default 100,000) values or nesting deeper than `MaxRequestJsonDepth` (config, default 64, at most 64: the body is serialized again for every upstream attempt, and System.Text.Json serializes 64 levels by default) → 400. Why: the tree costs ~100–250 bytes per value whatever the value holds, so its size follows the number of values, not the bytes; without the limit a 4 MiB body of tiny values became a 120–280 MiB tree (§12). 100,000 is well above legitimate large requests: 2,000 messages with tool calls plus 128 tool definitions are ~40,000 values (tested).
+- Per attempt, replace `model` (the alias) with the target's real model id. The body is serialized compactly with System.Text.Json's relaxed encoder: HTML-sensitive and non-ASCII characters stay raw UTF-8 instead of `\uXXXX` (the body is JSON for an API, never HTML; the default encoder made 4 MiB of `<` a 24 MiB payload, §12). Characters outside the Basic Multilingual Plane (emoji) are still written as surrogate escapes; System.Text.Json has no option to avoid that.
 - Completion budget for the estimate = (`max_completion_tokens` ?? `max_tokens` ?? `DefaultCompletionReserve` (config, default 512)) × `n` (default 1), saturating instead of overflowing. v0 does **not** inject a limit into the upstream request (see §13).
 - `max_completion_tokens`, `max_tokens` and `n` must each be absent, `null` or a positive integer (a JSON number without fraction or exponent that fits 64 bits); anything else → 400. Both limits are checked even when one wins: the body goes upstream unchanged, and a value Weir ignored could still be honoured by a lenient provider.
 - `stream: true` → 400.
 
 Response:
-- An upstream response body is read up to `MaxResponseBodyBytes` (config, default 16 MiB) and no further. The status code is read before the body, so a body that is oversized, or whose read fails (reset, timeout), is classified by its status: with a 2xx it is handled like a 2xx whose body isn't a JSON object (`502 upstream_invalid_response`, no fallback, settled at the estimate — the provider did the work, §5.4); with any other status it is an attempt failure (next target, §5.5).
+- An upstream response body is read up to `MaxResponseBodyBytes` (config, default 4 MiB) and no further. 4 MiB is far above any real non-streaming completion (100,000 output tokens at ~4 bytes per token is ~400 KiB of text, a few times that with JSON escaping or `n` > 1) and small enough that the concurrency limit (§5.3) × this bound stays near a small instance's memory (§12). It matches `MaxRequestBodyBytes`. A completion larger than that is answered with `502 upstream_invalid_response` and settled at the estimate (below). The status code is read before the body, so a body that is oversized, or whose read fails (reset, timeout), is classified by its status: with a 2xx it is handled like a 2xx whose body isn't a JSON object (`502 upstream_invalid_response`, no fallback, settled at the estimate — the provider did the work, §5.4); with any other status it is an attempt failure (next target, §5.5).
 - Return the provider's JSON body unchanged, with the provider's status code. Provider response headers are an allow-list: `Content-Type`, plus `Retry-After` on a passed-through 4xx.
 - On every response that came from a provider (2xx or a passed-through 4xx), add `x-weir-provider`, `x-weir-model`, `x-weir-attempts`. On 2xx only, add `x-weir-budget-remaining` = max(0, limit − used − reserved) after settlement. Under concurrent load it is a snapshot, not an exact figure.
+- Every `/v1/*` response, errors included (401, 429 from either limiter, 503 `server_overloaded`, 404, the error handler's 500), carries `x-weir-request-id`: the request's W3C trace id (32 lowercase hex digits), the trace id of ASP.NET Core's request span. The chat completion's `request_log` row stores the same value as `trace_id` (§5.6), so a response, its log row and its trace in the dashboard can be matched. Set first in the pipeline, when the response starts. Health endpoints don't carry it. It is a correlation id, not an identifier Weir trusts: a client that sends a `traceparent` header chooses the trace id, and so the request id (W3C trace context is accepted from clients as ASP.NET Core does by default). Without a request span (tracing not configured) the id is a random trace id that matches only the log row.
 - `attempts` (header and log) = the number of upstream calls actually made; targets skipped because their circuit is open don't count. `fallback_used` = the response came from a target other than the first in the alias's list, including when the first was skipped.
 
 Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code": "..."}}`:
 
 | Status | `type` | `code` | When |
 |---|---|---|---|
-| 400 | `invalid_request_error` | `invalid_request` | Malformed JSON (including a string with an unpaired surrogate escape such as `\ud800`, which can be neither counted nor forwarded), missing `model` or `messages`, an invalid `max_completion_tokens` / `max_tokens` / `n` (§5.1), or a single request whose estimate exceeds the tenant's whole daily limit |
+| 400 | `invalid_request_error` | `invalid_request` | Malformed JSON (including a string with an unpaired surrogate escape such as `\ud800`, which can be neither counted nor forwarded), more than `MaxRequestJsonValues` JSON values or nesting deeper than `MaxRequestJsonDepth`, missing `model` or `messages`, an invalid `max_completion_tokens` / `max_tokens` / `n` (§5.1), or a single request whose estimate exceeds the tenant's whole daily limit |
 | 400 | `invalid_request_error` | `stream_not_supported` | `stream: true` (v0) |
 | 401 | `authentication_error` | `invalid_api_key` | Missing, unknown or inactive key |
 | 403 | `permission_error` | `model_not_allowed` | Alias exists but is not allowed for this tenant |
 | 404 | `not_found_error` | `model_not_found` | Unknown alias |
+| 408 | `invalid_request_error` | `request_timeout` | The request body wasn't received within `Timeouts.BodyReadSeconds`, or arrived slower than `Timeouts.MinRequestBodyBytesPerSecond` (Kestrel's minimum rate) (§5.3). Sent with `Connection: close`; logged like a 413 |
 | 413 | `invalid_request_error` | `payload_too_large` | Body larger than `MaxRequestBodyBytes`. Only for the body size; an estimate over the daily limit stays 400. |
 | 429 | `rate_limit_error` | `rate_limited` | Tenant RPM exceeded, or the client IP's limit exceeded before authentication (§5.3) (with `Retry-After`) |
 | 429 | `rate_limit_error` | `budget_exceeded` | Daily token budget would be exceeded (with `Retry-After` until next UTC midnight) |
@@ -116,6 +119,7 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 | 502 | `api_error` | `upstream_unavailable` | All attempted targets failed (including a mix of failed and circuit-skipped targets), or the overall deadline expired |
 | 502 | `api_error` | `upstream_invalid_response` | A provider returned 2xx with a body that isn't a JSON object. No fallback; the estimate is settled (§5.4) |
 | 503 | `api_error` | `upstream_circuit_open` | Every target was skipped because its circuit is open; no upstream call was made (with `Retry-After` = `CircuitBreaker.BreakSeconds`, an upper bound) |
+| 503 | `api_error` | `server_overloaded` | `ConcurrencyLimit.MaxRequests` chat completions are already in flight on this instance (§5.3), with `Retry-After: 1`. Refused before the body is read; no reservation, no upstream call, no `request_log` row |
 | 503 | `api_error` | `service_unavailable` | Database unreachable during authentication or reservation, or the tenant lookup exceeded `TenantCache.LookupTimeoutSeconds`. Fails closed: nothing goes upstream unmetered |
 | provider's 4xx | passed through | passed through | The request itself is invalid (§5.5); no fallback. A body that isn't JSON is wrapped in the OpenAI shape with `type` = `invalid_request_error`, `code` = `upstream_client_error`. |
 
@@ -132,7 +136,7 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 - A tenant lookup on a cache miss has its own timeout, `TenantCache.LookupTimeoutSeconds` (default 2 s). When it expires → `503 service_unavailable`. A slow database must not hold connections and threads open for every request with an uncached key; failing closed after a short wait bounds that cost.
 
 ### 5.3 Rate limiting
-Middleware order on `/v1/*` (chat completions and models): forwarded headers → **per-IP limiter** → authentication → **per-tenant limiter**. Health endpoints are not limited (probes). API keys are looked up **only on `/v1/*`**: a key sent to any other path (a health probe, an unknown path) is ignored, so every key lookup has passed the per-IP limiter first.
+Middleware order on `/v1/*` (chat completions and models): forwarded headers → **per-IP limiter** → authentication → **per-tenant limiter** → **global concurrency limit** (chat completions only). Health endpoints are not limited (probes). API keys are looked up **only on `/v1/*`**: a key sent to any other path (a health probe, an unknown path) is ignored, so every key lookup has passed the per-IP limiter first.
 
 **Per tenant**
 - ASP.NET Core rate limiter: token bucket partitioned by tenant id, sized from `rpm_limit`.
@@ -154,6 +158,15 @@ Middleware order on `/v1/*` (chat completions and models): forwarded headers →
 - Azure Container Apps (§9): the container is reachable only through the environment's ingress, and in a Consumption environment without a custom VNet the ingress's source range isn't a documented fixed range. Production therefore sets `KnownNetworks` to `["0.0.0.0/0", "::/0"]` explicitly: the trust boundary is the network path (only the ingress can reach the container), not the peer address. With a custom VNet, use the environment's infrastructure subnet instead. This is only safe while (a) the app has no other way in, (b) `ForwardLimit` stays 1, and (c) the ingress appends the real client address to `X-Forwarded-For` rather than passing a client's value through — checked at deploy (§9).
 - Never enable forwarded headers where clients can reach the app directly: any client could then pick its own IP and bypass the limit.
 
+**Global concurrency limit (chat completions)**
+- Why: each chat completion in flight buffers its request body, its parsed tree and the upstream response (up to `MaxRequestBodyBytes` and `MaxResponseBodyBytes`). The RPM limits cap arrivals, not overlap: slow providers (up to `Timeouts.OverallSeconds`) let requests pile up until the instance runs out of memory. The limit bounds that number (§12).
+- `ConcurrencyLimit.MaxRequests` (config, default 32) chat completions at once per instance, across all tenants. No queue: one more → `503 server_overloaded` at once, with `Retry-After: 1` (a slot frees whenever any request ends, so there is no real wait to announce). Waiting in a queue would hold the connection and its memory anyway.
+- Placed after the per-tenant limiter, so unauthenticated and over-RPM requests never take a slot and get their own answers (401, 429). It runs **before the body is read and before the reservation**: a refused request costs no buffer, no estimate, no database round trip. The slot is held until the response has been written.
+- Counted in `weir.requests` with the outcome `server_overloaded` (tenant known, no alias); no `request_log` row, like the rate limiters. `/v1/models` and health probes are not limited.
+- **Slow bodies.** The slot is taken before the body is read, so a client that sends its body slowly would hold it. Two bounds: the chat completion handler reads the body under `Timeouts.BodyReadSeconds` (config, default 15 s, measured with the app's `TimeProvider`), and Kestrel's `MinRequestBodyDataRate` is `Timeouts.MinRequestBodyBytesPerSecond` (config, default 16 KiB/s, after Kestrel's 5 s grace period) instead of its 240 B/s default. Either way → `408 request_timeout`, the connection is closed (`Connection: close`, the rest of the body isn't drained), the slot is freed, and the request gets a log row like a 413 (the tenant is known). 15 s lets a maximal 4 MiB body through at ~280 KiB/s average; a client on a slower link must send smaller bodies. A slow *reader* of the response still holds its slot (Kestrel's `MinResponseDataRate` stays at its default); a buffering ingress in front absorbs that.
+- Trade-off of the order: a refused request has already spent one of the tenant's RPM tokens, and a client that retries after exactly 1 s retries in step with the others. Accepted for v0; jitter or a refund are options if it shows up.
+- In memory, per instance (v0 runs one replica).
+
 **Both limiters**
 - Rejections return the OpenAI error body and `Retry-After`. They are counted in metrics only, with no `request_log` row: writing every rejected request to the database would defeat the point of the limiter.
 - In-memory, so correct only with a single replica (v0 runs with max replicas = 1).
@@ -162,7 +175,7 @@ Middleware order on `/v1/*` (chat completions and models): forwarded headers →
 
 Day = UTC calendar day. Table: `daily_usage(tenant_id, day, used_tokens, reserved_tokens)`, primary key `(tenant_id, day)`.
 
-1. **Estimate** = prompt tokens (local tokenizer, `o200k_base`, text content of all messages, including the names and arguments of earlier tool calls; special-token text such as `<|endoftext|>` counts as ordinary text, because that is how a provider bills it) + completion budget (§5.1). `tools`, `response_format` and every content part that isn't text (images) add the UTF-8 byte length of their JSON, and so does a value that isn't a string where text belongs (a non-string `content`, text part `text`, or tool-call `name` / `arguments`): malformed content never counts as zero. For JSON text that is an upper bound on its tokens, for the same reason as below. For an image it isn't a token count at all: a base64 data URI is over-estimated, an image given by URL under-estimated (§12). Settlement corrects the total either way.
+1. **Estimate** = prompt tokens (local tokenizer, `o200k_base`, text content of all messages, including the names and arguments of earlier tool calls; special-token text such as `<|endoftext|>` counts as ordinary text, because that is how a provider bills it) + completion budget (§5.1). `tools`, the deprecated `functions` (same schemas as `tools`), the deprecated `function_call` of earlier assistant messages (name + arguments, the predecessor of `tool_calls`), `response_format` and every content part that isn't text (images) add the UTF-8 byte length of their JSON, and so does a value that isn't a string where text belongs (a non-string `content`, text part `text`, or tool-call `name` / `arguments`): malformed content never counts as zero. For JSON text that is an upper bound on its tokens, for the same reason as below. For an image it isn't a token count at all: a base64 data URI is over-estimated, an image given by URL under-estimated (§12). Settlement corrects the total either way.
    Tokenizing costs CPU in proportion to the text, so only the first `EstimatorExactCountMaxChars` characters of a request (config, default 262,144; ~60–90 ms for adversarial input) are counted exactly. A text that doesn't fit in what is left of that allowance counts as its UTF-8 byte count — an upper bound, because `o200k_base` is a byte-level BPE whose every token covers at least one byte (proven by a test over the whole vocabulary). Only very large prompts are over-reserved, roughly 4× for English.
    If the estimate alone exceeds `daily_token_limit` → `400 invalid_request` (the request can never fit; a 429 with `Retry-After` would be misleading). This pre-check uses the cached tenant; the reserve statement checks the limit again and doesn't rely on it.
 2. **Reserve** — a single statement that creates today's row if needed and reserves in the same step. Each path does its own limit check: the `INSERT` path through `SELECT … WHERE`, the conflict path through `DO UPDATE … WHERE`.
@@ -201,14 +214,16 @@ If that transaction fails, the client still gets the provider's response (the wo
 
 Providers: primary is Groq, secondary is Google Gemini through its OpenAI-compatible endpoint — two different companies, so fallback isolates real failures. Tests use fakes for both.
 
-Aliases (v0, checked 2026-12-21 against the providers' official pages; sources, prices and the usage smoke test are in `docs/pricing-sources.md`):
+Aliases (v0, checked 2026-12-21 against the providers' official pages, secondary changed 2026-12-23 after a reliability smoke test; sources, prices and both smoke tests are in `docs/pricing-sources.md`):
 
 | Alias | Primary (Groq) | Secondary (Gemini) |
 |---|---|---|
-| `fast` | `openai/gpt-oss-20b` | `gemini-3.1-flash-lite` |
-| `writer` | `openai/gpt-oss-120b` | `gemini-helium` |
+| `fast` | `openai/gpt-oss-20b` | `gemini-3.5-flash-lite` |
+| `writer` | `openai/gpt-oss-120b` | `gemini-3.5-flash-lite` |
 
-All four can think; each reports its thinking tokens somewhere in `usage` (§5.4 step 3), and each accepts `reasoning_effort` to control the level, which Weir passes through untouched.
+Both aliases fall back to `gemini-3.5-flash-lite` (Stable): in the smoke test of 2026-12-23 it answered 8 of 8 calls once a connection existed, `gemini-helium` 2 of 8 (30 s timeouts after the body was sent, 503s), and `gemini-3.1-flash-lite` had been intermittent on 2026-12-21. `writer`'s fallback is therefore a smaller model than its primary: a reliable answer over a stronger one that often times out and is billed at the estimate (ADR-0003).
+
+All three can think; each reports its thinking tokens somewhere in `usage` (§5.4 step 3), and each accepts `reasoning_effort` to control the level, which Weir passes through untouched.
 
 Configuration (`appsettings.json`; secrets from environment variables such as `Weir__Providers__primary__ApiKey`, locally from user-secrets):
 
@@ -221,34 +236,36 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
     },
     "Aliases": {
       "fast":   [ { "Provider": "primary",   "Model": "openai/gpt-oss-20b" },
-                  { "Provider": "secondary", "Model": "gemini-3.1-flash-lite" } ],
+                  { "Provider": "secondary", "Model": "gemini-3.5-flash-lite" } ],
       "writer": [ { "Provider": "primary",   "Model": "openai/gpt-oss-120b" },
-                  { "Provider": "secondary", "Model": "gemini-helium" } ]
+                  { "Provider": "secondary", "Model": "gemini-3.5-flash-lite" } ]
     },
     "Pricing": [
       { "Provider": "primary",   "Model": "openai/gpt-oss-20b",    "InputPer1M": 0.17, "OutputPer1M": 0.36 },
       { "Provider": "primary",   "Model": "openai/gpt-oss-120b",   "InputPer1M": 0.33, "OutputPer1M": 0.71 },
-      { "Provider": "secondary", "Model": "gemini-3.1-flash-lite", "InputPer1M": 0.25, "OutputPer1M": 1.50 },
-      { "Provider": "secondary", "Model": "gemini-helium",         "InputPer1M": 1.50, "OutputPer1M": 7.50 }
+      { "Provider": "secondary", "Model": "gemini-3.5-flash-lite", "InputPer1M": 0.30, "OutputPer1M": 2.50 }
     ],
     "DefaultCompletionReserve": 512,
     "EstimatorExactCountMaxChars": 262144,
     "MaxRequestBodyBytes": 4194304,
-    "MaxResponseBodyBytes": 16777216,
+    "MaxRequestJsonValues": 100000,
+    "MaxRequestJsonDepth": 64,
+    "MaxResponseBodyBytes": 4194304,
     "TenantCache": { "TtlSeconds": 60, "NegativeTtlSeconds": 10, "NegativeSizeLimit": 10000, "LookupTimeoutSeconds": 2 },
     "IpRateLimit": { "PermitsPerMinute": 300 },
+    "ConcurrencyLimit": { "MaxRequests": 32 },
     "ForwardedHeaders": { "Enabled": false, "ForwardLimit": 1, "KnownNetworks": [] },
-    "Timeouts": { "AttemptSeconds": 30, "OverallSeconds": 60 },
+    "Timeouts": { "ConnectSeconds": 5, "AttemptSeconds": 30, "OverallSeconds": 60, "BodyReadSeconds": 15, "MinRequestBodyBytesPerSecond": 16384 },
     "Budget": { "TimeoutSeconds": 5 },
     "CircuitBreaker": { "FailureRatio": 0.5, "SamplingSeconds": 30, "MinimumThroughput": 5, "BreakSeconds": 30 }
   }
 }
 ```
 
-- A provider's `BaseUrl` must be absolute `http` or `https`, and **`https` when the provider has an `ApiKey`** (loopback addresses excepted, for local fakes): the key must never travel in clear text. Checked at startup; the app refuses to start otherwise.
+- A provider's `BaseUrl` must be absolute `http` or `https`, and **`https` when the provider has an `ApiKey`** (loopback addresses excepted, for local fakes): the key must never travel in clear text. It must not contain user info, a query or a fragment: a credential belongs in `ApiKey` (a header), while HttpClient's logs and spans carry the request URI. Checked at startup; the app refuses to start otherwise.
 - `MaxResponseBodyBytes` (§5.1) caps how much of an upstream response is buffered, so a misbehaving provider can't exhaust memory.
 - The `mock` provider and the `mock` and `demo-fallback` aliases (MockProvider, §5.8) exist **only in `appsettings.Development.json`**, for local runs. The provider has no key, so `http` is allowed. Production configuration never contains them. `demo-fallback` is `mock` then `primary` / `openai/gpt-oss-20b` (Groq): with MockProvider in `server_error` it shows a real fallback (`x-weir-attempts: 2`, `weir.fallbacks`) locally. The second target is Groq because it answers reliably; `gemini-helium` timed out on half the calls in the first demo. It calls a real provider, so it is for manual demos only, never for tests or k6.
-- `IpRateLimit` and `ForwardedHeaders` are described in §5.3. Production sets `ForwardedHeaders.Enabled = true` and `KnownNetworks` explicitly (§9).
+- `IpRateLimit`, `ConcurrencyLimit` and `ForwardedHeaders` are described in §5.3. Production sets `ForwardedHeaders.Enabled = true` and `KnownNetworks` explicitly (§9).
 
 `Pricing` is an array, not a dictionary keyed by model id: model ids can contain `:` or `/`, and `:` is the .NET configuration key separator. A model with no price gets `cost_usd = null` and a warning metric; the request is not failed. Startup validation rejects a price for an unknown provider, an empty model, a negative price or a (provider, model) priced twice. `OutputPer1M` is the provider's output price *including thinking tokens*. Prices change: re-check them against `docs/pricing-sources.md` when changing a model.
 
@@ -277,15 +294,16 @@ Decision per attempt:
 - The Aspire ServiceDefaults template adds a standard resilience handler (which retries) to every `HttpClient`. Weir removes it; provider clients carry only their own pipeline.
 - `BaseUrl` is normalized to end with `/`, and requests use the relative path `chat/completions`, so both `…/openai/v1` and `…/v1beta/openai/` resolve correctly.
 - An overall deadline (default 60 s) covers all attempts. When it expires → 502; an attempt in flight whose body was sent is settled at the estimate, otherwise the reservation is released (§5.4). The deadline cutting an attempt isn't the provider's failure, so it doesn't count toward the breaker. `OverallSeconds` must be greater than `AttemptSeconds` (checked at startup); otherwise the deadline would always cut a hanging attempt first and the breaker would never open for a provider that hangs.
+- A connect timeout (`ConnectSeconds`, default 5 s; `SocketsHttpHandler.ConnectTimeout`) covers DNS, TCP and TLS inside the attempt. The body isn't sent before the connection exists, so a connect that times out is a no-response attempt with nothing sent: release and fall back (ADR-0003), counted by the breaker, `error.type` = `connection_failed`. Without it a stuck connect used up the whole 30 s attempt (seen once against Groq, step 9). A value above `AttemptSeconds` has no effect: the attempt timeout fires first. Limit: a system DNS lookup that is already running can't be cancelled (seen on macOS), so a hung resolver outlasts `ConnectSeconds` and only the attempt timeout ends it; requests queued behind that lookup are still cut at `ConnectSeconds`. The cold-connect hangs of step 9 and of 2026-12-23 were such a resolver (a router dropping parallel A/AAAA queries): `docs/troubleshooting.md`, `scripts/dns-check.cs`.
 - All timeouts and breaker settings come from configuration; tests use small values.
 - Upstream request headers are an allow-list: `Content-Type: application/json`, `Accept: application/json`, `User-Agent: Weir/<version>`, `Authorization: Bearer <provider key>` (only when the provider has a key), and W3C trace context (`traceparent`, `tracestate`) added by HttpClient instrumentation. The client's `Authorization` header and all other client headers are never forwarded (ADR-0001).
 - Upstream error response bodies are never logged; they can echo request content.
 - If the client disconnects, the upstream call is cancelled. If its body was already sent, the attempt is settled at the estimate; otherwise the reservation is released. Either way with `CancellationToken.None` (§5.4, ADR-0003), and the log row is 499 / `client_disconnected` (§5.6).
 
 ### 5.6 Usage log
-Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_code, prompt_tokens, completion_tokens, estimated_tokens, usage_estimated, cost_usd (numeric, nullable), latency_ms, attempts, fallback_used, created_at`.
+Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_code, prompt_tokens, completion_tokens, estimated_tokens, usage_estimated, cost_usd (numeric, nullable), latency_ms, attempts, fallback_used, created_at, trace_id` (`varchar(32)`, nullable for rows written before v0.25; the `x-weir-request-id` of the response, §5.1).
 
-- One row per chat-completion request from an authenticated tenant, including rejected ones (400, 403, 404, 413, 429 `budget_exceeded`, 5xx). No row for unauthenticated requests (401), rate-limited requests (429 `rate_limited`) or `/v1/models`; those are counted in metrics only.
+- One row per chat-completion request from an authenticated tenant, including rejected ones (400, 403, 404, 413, 429 `budget_exceeded`, 5xx). No row for unauthenticated requests (401), rate-limited requests (429 `rate_limited`), requests refused by the concurrency limit (503 `server_overloaded`, §5.3) or `/v1/models`; those are counted in metrics only.
 - Never store prompt/completion content or any key.
 - `error_code` holds one of Weir's own codes, never a provider's or a client's text: the §5.1 code of the error Weir answered with; `upstream_client_error` for a provider 4xx passed through to the client; none for a 2xx. `alias` is recorded only once the request's `model` is known to be a configured alias (not for `model_not_found` or a request that failed validation).
 - A request whose client disconnected before Weir answered (while the reservation was made, or during the upstream call) is logged with `status_code` 499 and `error_code` `client_disconnected` (nginx's convention). Used only in the log: it is never returned to a client, there is nobody left to receive it.
@@ -298,7 +316,7 @@ Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_
 - OpenTelemetry traces (ASP.NET Core, HttpClient, Npgsql), metrics and logs via Aspire ServiceDefaults.
 - Custom metrics, meter `Weir`. The names are Weir's own, not the GenAI conventions, which are still in Development (ADR-0004). The gateway adds the meter to OpenTelemetry itself, so ServiceDefaults stays generic.
   - `weir.requests` (counter): `weir.tenant`, `weir.alias`, `weir.outcome`.
-    - Every `/v1/*` request is counted exactly once, including those without a log row (401, `rate_limited`, `/v1/models`). Health probes are not counted.
+    - Every `/v1/*` request is counted exactly once, including those without a log row (401, `rate_limited`, `server_overloaded`, `/v1/models`). Health probes are not counted.
     - The outcome is the chat completion's log `error_code` (or `ok`), or the code of the OpenAI error Weir answered with. The per-IP limiter counts as `ip_rate_limited`.
     - Otherwise the outcome comes from the status: `not_found`, `method_not_allowed`, `client_error` or `internal_error`. A client that left before any outcome was named (for example while its body was read) is `client_disconnected`.
     - `weir.tenant` (the tenant's name) is absent before authentication. `weir.alias` is absent where there is none.
@@ -313,6 +331,7 @@ Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_
   - `weir.pricing.missing` (counter): `weir.provider`, `weir.model`. One per billed attempt on a model without a price (§6).
 - Tag values are only Weir's own: the tenant name, configured aliases, provider keys, model ids, and fixed outcome and reason sets. A client's or provider's text never becomes a tag.
 - Traces: ASP.NET Core (health probes filtered out), HttpClient, and Npgsql through the Aspire integration.
+- Logs are exported over OTLP with formatted messages, scopes and exception details. They must never carry a Weir key or its hash, a provider key, a connection string or password, or prompt/completion text — at any log level. What keeps it so: Weir's log messages take only its own values (provider key names, model ids, status codes, tenant ids, the request path); EF Core's sensitive-data logging stays off, so SQL parameters are logged as `?`; Npgsql's `Include Error Detail` stays off (never set it in a production connection string: `Detail` can quote row values); provider credentials never sit in `BaseUrl` (§5.5). The shipped configuration logs `Microsoft.EntityFrameworkCore` and `System.Net.Http.HttpClient` at `Warning`: their `Information` records (every SQL statement, probe and upstream call) carry no secret but multiply the exported volume. Checked by `LogExportAuditTests` (audit of 2026-12-23).
 - Local: Aspire dashboard. Production: Azure Monitor / Application Insights — watch the free ingestion allowance.
 
 ### 5.8 MockProvider
@@ -334,11 +353,12 @@ Integration tests: WebApplicationFactory + Testcontainers PostgreSQL + in-proces
 **Auth and request validation**
 1. Missing / unknown / inactive key → 401 `invalid_api_key`. Database unreachable on a tenant-cache miss → 503 `service_unavailable`.
 2. Unknown alias → 404 `model_not_found`; alias not allowed → 403 `model_not_allowed`; `GET /v1/models` lists only the tenant's aliases.
-3. Malformed JSON or missing `model`/`messages` → 400 `invalid_request`; `stream: true` → 400 `stream_not_supported`; body over `MaxRequestBodyBytes` → 413 `payload_too_large`.
+3. Malformed JSON, missing `model`/`messages`, or a body over `MaxRequestJsonValues` values or `MaxRequestJsonDepth` levels → 400 `invalid_request` (the shape check runs before the tree is built); `stream: true` → 400 `stream_not_supported`; body over `MaxRequestBodyBytes` → 413 `payload_too_large`.
 4. The upstream request carries the provider's key and never the client's key; only allow-listed headers are forwarded; `model` is rewritten to the target model id; unknown body fields arrive unchanged.
 
 **Budget and usage log**
 5. Valid request → 200, provider body unchanged, `x-weir-*` headers present, exactly one log row, `used_tokens` = actual usage, `reserved_tokens` back to 0.
+5b. **Request id:** every `/v1/*` response, errors included, carries `x-weir-request-id` = the trace id of the request span (an incoming `traceparent`'s trace id when one is sent); the request's log row has the same `trace_id`, on the settle, release and plain-insert paths. Health responses don't carry it.
 6. Budget exhausted → 429 `budget_exceeded` with `Retry-After`; the fake provider received no call.
 7. A single request whose estimate exceeds the daily limit → 400 `invalid_request`.
 8. **Concurrency** (real PostgreSQL): the budget fits exactly N requests at the estimate (computed with the app's own estimator); the fake returns usage equal to the estimate; fire 10×N requests in parallel → exactly N succeed, the rest get 429 `budget_exceeded`, `used_tokens` = N × estimate, `reserved_tokens` = 0. The same holds when the burst is the day's first traffic and no `daily_usage` row exists yet.
@@ -358,6 +378,8 @@ Integration tests: WebApplicationFactory + Testcontainers PostgreSQL + in-proces
 **Rate limiting**
 16. RPM exceeded → 429 `rate_limited` with `Retry-After` and the OpenAI error body; no `request_log` row.
 16b. **Per-IP limit:** requests from one client IP beyond `IpRateLimit.PermitsPerMinute` → 429 `rate_limited` with `Retry-After`, without a tenant lookup (an unknown key gets 429, not 401, and the database is not queried). With forwarded headers disabled, `X-Forwarded-For` is ignored. With them enabled and the peer in `KnownNetworks`, varying the client-supplied entries to the left of the proxy's `X-Forwarded-For` entry doesn't change the partition; with the peer outside `KnownNetworks`, the header is ignored. `Enabled = true` with empty `KnownNetworks` fails at startup, and so does a `/0` range in `KnownNetworks` with `ForwardLimit` > 1.
+16c. **Concurrency limit:** with `ConcurrencyLimit.MaxRequests` chat completions in flight, one more → 503 `server_overloaded` with `Retry-After` and the OpenAI error body; nothing reserved, no upstream call, no `request_log` row, counted in `weir.requests`. The slot frees when a request ends (also when its client left). `/v1/models` is not limited. A limit ≤ 0 fails at startup.
+16d. **Slow body:** a chat completion body not received within `Timeouts.BodyReadSeconds`, or cut by Kestrel's minimum rate → 408 `request_timeout` with a log row, nothing reserved, no upstream call, and the concurrency slot is free for the next request; a body that arrives slowly but in time is accepted. A non-positive setting fails at startup.
 
 **Delivery**
 17. CI (GitHub Actions) runs format check, build and all tests on every push and PR.
@@ -392,10 +414,13 @@ docs/adr/
 Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean Architecture project layers, microservices, Kubernetes. It is one small service; each of these would add ceremony I couldn't justify in an interview.
 
 ## 9. Deployment (v0)
+
+> **v0.13: Azure is out (owner's decision, 2026-12-23).** The deploy target is fixed at the deploy step, which is now the last step of the roadmap (after the local acceptance demo and the Weir Console). Candidate: Render free web service + Neon free Postgres, both in Frankfurt — [ADR-0005](docs/adr/0005-deploy-target-render-and-neon.md), Proposed. Until it is accepted, the Azure-specific items below and in §4, §5.3, §5.7, §6 and criterion 18 (Container Apps, OIDC, the Azure budget alert, Application Insights) are not built; the platform-independent requirements (one replica, same-region database, shutdown grace ≥ 65 s, probes that tolerate a cold database, forwarded-headers check) still apply to whichever target is chosen.
+
 - Docker multi-stage image → GitHub Container Registry. The package must be **public** so Container Apps can pull without credentials; check its visibility after the first push.
 - Azure Container Apps, Consumption plan, min replicas 0, **max replicas 1** (in-memory rate limiter and tenant cache). Liveness probe `/health/live`, readiness probe `/health/ready`.
 - PostgreSQL: a free-tier managed Postgres (e.g. Neon); check current free limits. **Same metro region as the app** (e.g. both in Frankfurt) — every request makes a few database round trips. Direct (non-pooled) connection string: one replica with a small Npgsql pool doesn't need an external pooler.
-- EF Core migrations are applied at startup. Safe only because there is exactly one replica; v1 moves them into the pipeline.
+- EF Core migrations are applied at startup. Safe only because there is exactly one replica; v1 moves them into the pipeline. A failed attempt is retried with capped exponential backoff (`Database:MigrationRetryDelay` 5 s, doubled per failure up to `Database:MigrationRetryMaxDelay` 60 s), so a database that is still waking up isn't hammered; the first failure is logged with its stack, later ones as one-line warnings. Readiness stays 503 until it succeeds.
 - During a revision switch the old and new replica briefly run side by side, so a migration must stay compatible with the previous revision.
 - Graceful shutdown: `HostOptions.ShutdownTimeout` and the Container Apps termination grace period are both ≥ 65 s, longer than the 60 s overall deadline, so a deploy doesn't cut in-flight requests and leak their reservations.
 - The readiness probe's timeout and failure threshold (or a startup probe) must allow a cold serverless database to wake up; otherwise the replica may never become ready.
@@ -413,7 +438,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 | 4 | Endpoint: provider and alias options, request validation and body limit, alias resolution, forwarding to a single target, `/v1/models` filtered by configured aliases; real model ids and prices | 2, 3, 4 |
 | 5 | Budget + usage log: estimator, reserve / settle / release, single transaction, day rollover, concurrency | 5–10 |
 | 6 | Fallback and circuit breaker | 11–15b |
-| 7 | Rate limiting: per tenant, per IP before authentication, forwarded headers | 16, 16b |
+| 7 | Rate limiting: per tenant, per IP before authentication, forwarded headers (global concurrency limit added in the pre-deploy cleanup) | 16, 16b, 16c, 16d |
 | 8 | Metrics and OpenTelemetry wiring (verify in the Aspire dashboard) | — |
 | 9 | MockProvider with control endpoint, added to the AppHost; k6 overhead measurement (§6) | — |
 | 10 | Dockerfile, deploy workflow (OIDC), budget alert, README, live `curl` | 18–20 |
@@ -438,7 +463,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 
 ## 12. Known limitations (v0) — copy into the README
 - **Single replica.** Rate limiter, tenant cache and startup migrations assume one instance. The gateway is a single point of failure.
-- **Thinking tokens make overrun the normal case.** Three of the four v0 models think at their default level (`gemini-3.1-flash-lite` did only at `high`); a one-line answer cost up to ~360 thinking tokens in the smoke test (§5.4, `docs/pricing-sources.md`). A request without `max_tokens` reserves `DefaultCompletionReserve`, which thinking can exceed. Clients can lower thinking with `reasoning_effort`.
+- **Thinking tokens make overrun the normal case.** Both Groq models think at their default level; `gemini-3.5-flash-lite` used about 7 thinking tokens for a one-sentence answer (2026-12-23); a one-line answer cost up to ~360 thinking tokens in the first smoke test (§5.4, `docs/pricing-sources.md`). A request without `max_tokens` reserves `DefaultCompletionReserve`, which thinking can exceed. Clients can lower thinking with `reasoning_effort`.
 - **Budget overrun is possible, and its bound is loose.** Actual usage can exceed the estimate: no completion limit is sent upstream, so a request without `max_tokens` reserves `DefaultCompletionReserve` but can produce up to the model's maximum output; non-OpenAI tokenizers and images given by URL add to the gap. The worst case per tenant is roughly (requests in flight at once) × (model's maximum output) — the RPM limit caps the arrival rate, not the overlap. `used` can go over the limit; later requests are then refused. `request_log.estimated_tokens` records the estimate so the gap can be measured (§13).
 - **Leaked reservations.** If the process dies between reserve and settle, or settlement fails, the reservation stays until the UTC day rolls over. It errs toward over-counting. A shutdown grace period ≥ 65 s (§9) keeps deploys from causing this, but doesn't cover crashes. (v2: reservation rows with a TTL.)
 - **Counted but maybe not billed.** An attempt that was sent and then timed out, broke off or lost its client is settled at the estimate, because the provider may have billed it (ADR-0003). If the provider didn't bill it, the tenant has lost that budget. With fallback, a request can cost up to (number of targets) × estimate. An unreliable provider therefore uses up tenants' budgets; the circuit breaker limits how often.
@@ -449,6 +474,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 - **The breaker's view of cancelled attempts.** An attempt cut by the client leaving or by the overall deadline counts as a success sample (Polly records every outcome it isn't told to count as a failure). A half-open probe whose client leaves therefore closes the circuit without evidence that the provider recovered; the next failures reopen it.
 - **A re-reservation can answer 429 for a target that is skipped anyway.** After an attempt was billed at the estimate, Weir reserves again before it learns that the next target's circuit is open. With a tight budget the request ends with `429 budget_exceeded` instead of `502 upstream_unavailable` / `503 upstream_circuit_open`, and the reservation costs a database round trip for a call that never happens.
 - **Misleading `Retry-After` near the limit.** `budget_exceeded` points to the next UTC midnight even when only in-flight reservations block the request and would free up sooner.
+- **Memory per request is bounded, but 32 worst-case requests don't fit 512 MB.** Measured on 2026-12-23 (.NET 10, each shape in a fresh process so pooled buffers count; everything allocated on the request's thread while the body is shape-checked, parsed, estimated and serialized for the upstream call — an upper bound on what it holds, garbage included), at the defaults (4 MiB, 100,000 values, depth 64): 11–45 MiB for every shape tried (tiny values, empty objects, small messages, text parts at both limits, escaped or unique text, 100,000 distinct keys), and **69 MiB for 4 MiB of emoji**, which System.Text.Json writes as `\uXXXX` surrogate pairs (12 bytes for 4) in the upstream body. `Worst_case_request_allocates_a_bounded_amount_of_memory` fails above 80 MiB. Before the value limit the same 4 MiB retained 120–280 MiB as a tree; before the upstream body was serialized with the relaxed encoder, 4 MiB of `<` became a 24 MiB payload (100 MiB allocated). Add the read buffer (up to ~7 MiB with the growth copies it leaves behind) and the response side (2 × `MaxResponseBodyBytes` = 8 MiB, plus `JsonDocument` metadata when `usage` is read; providers are ours, not clients'): **~85 MiB for a worst-case request**, ~60 MiB for any other shape; ordinary requests cost a few MiB. The gateway itself uses ~166 MiB RSS after startup (tokenizer vocabulary loaded, Debug build, macOS arm64; re-measure in the deploy container). Sizing: `MaxRequests` ≈ (instance RAM − baseline − GC headroom) / 85 MiB. At the default 32 that is ~2.7 GiB of worst case; on a ~512 MB Render free instance (ADR-0005) it allows **about 4**. Memory scales roughly linearly with `MaxRequestBodyBytes`, so a small instance can instead lower it to 1 MiB (~20 MiB per worst-case request, ~15 at once). Consider `DOTNET_GCHeapHardLimitPercent` there, so the runtime collects before the container is OOM-killed. **One tenant can still take every slot.** Slow uploads are cut after `Timeouts.BodyReadSeconds` (§5.3), but a tenant whose requests hang upstream holds a slot for up to `Timeouts.OverallSeconds` (60 s) each, and a slow reader of large responses holds one while it reads. With `MaxRequests` such requests in flight, every other tenant gets 503. There is no per-tenant share of the slots (accepted for v0: tenants are few and known).
 - **Revocation delay.** A deactivated key works for up to 60 s (tenant cache).
 - **Rate-limit changes need a restart.** A limiter partition keeps the `rpm_limit` it was created with, until a restart or until the tenant has been idle long enough for the partition to be dropped.
 - **Unauthenticated traffic.** A per-IP limit runs before authentication (§5.3), so one client can cost at most `IpRateLimit.PermitsPerMinute` key lookups a minute. A flood spread across many IPs (a botnet) still costs one database lookup per distinct key beyond the negative cache, which is size-limited on purpose (an unbounded negative cache is a memory DoS vector); the tenant lookup timeout (§5.2) bounds how long each one waits.

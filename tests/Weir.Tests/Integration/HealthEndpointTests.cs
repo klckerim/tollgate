@@ -1,5 +1,6 @@
 using System.Net;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Weir.Tests.Infrastructure;
 
 namespace Weir.Tests.Integration;
@@ -29,6 +30,52 @@ public sealed class HealthEndpointTests(PostgresFixture postgres)
         using var response = await client.GetAsync("/health/ready", CancellationToken);
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Startup_migration_retries_back_off_and_log_the_stack_only_once()
+    {
+        var recorder = new LogExportRecorder();
+        var settings = new Dictionary<string, string?>
+        {
+            ["Database:MigrationRetryDelay"] = "00:00:00.050",
+            ["Database:MigrationRetryMaxDelay"] = "00:00:00.200",
+        };
+        await using var app = new WeirAppFactory(WeirAppFactory.UnreachableDatabase, settings, configureServices: recorder.AddTo);
+        _ = app.Services;
+
+        var failures = await WaitForAsync(() => recorder.Records
+            .Where(r => r.Category == "Weir.Gateway.Data.DatabaseMigrationService").Take(5).ToList(), count: 5);
+
+        Assert.Equal(
+            ["00:00:00.0500000", "00:00:00.1000000", "00:00:00.2000000", "00:00:00.2000000", "00:00:00.2000000"],
+            failures.Select(f => Attribute(f, "RetryDelay")));
+        Assert.Equal(LogLevel.Error, failures[0].Level);
+        Assert.Contains("   at ", failures[0].Text, StringComparison.Ordinal);
+        Assert.All(failures.Skip(1), f =>
+        {
+            Assert.Equal(LogLevel.Warning, f.Level);
+            Assert.DoesNotContain("   at ", f.Text, StringComparison.Ordinal);
+        });
+    }
+
+    private static string? Attribute(ExportedLog log, string name) =>
+        log.Text.Split('\n').FirstOrDefault(line => line.StartsWith(name + "=", StringComparison.Ordinal))?[(name.Length + 1)..];
+
+    private static async Task<List<ExportedLog>> WaitForAsync(Func<List<ExportedLog>> read, int count)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        while (true)
+        {
+            var records = read();
+            if (records.Count >= count)
+            {
+                return records;
+            }
+
+            await Task.Delay(20, timeout.Token);
+        }
     }
 
     [Fact]

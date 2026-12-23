@@ -62,6 +62,27 @@ public sealed class ShippedConfigurationTests
         Assert.Equal(300, Configuration.GetSection(IpRateLimitOptions.SectionName).Get<IpRateLimitOptions>()?.PermitsPerMinute);
     }
 
+    [Fact]
+    public void Shipped_configuration_limits_concurrent_chat_completions_and_response_bodies()
+    {
+        // Together they bound what requests in flight can buffer (SPEC §12).
+        Assert.Equal(32, Configuration.GetSection(ConcurrencyLimitOptions.SectionName).Get<ConcurrencyLimitOptions>()?.MaxRequests);
+        Assert.Equal(4 * 1024 * 1024, Configuration.GetSection(GatewayOptions.SectionName).Get<GatewayOptions>()?.MaxResponseBodyBytes);
+        Assert.Equal(4 * 1024 * 1024, new GatewayOptions().MaxResponseBodyBytes);
+        Assert.Equal(32, new ConcurrencyLimitOptions().MaxRequests);
+    }
+
+    [Theory]
+    [InlineData("Microsoft.AspNetCore")]
+    [InlineData("Microsoft.EntityFrameworkCore")]
+    [InlineData("System.Net.Http.HttpClient")]
+    public void Shipped_configuration_exports_only_warnings_from_chatty_framework_categories(string category)
+    {
+        // Information from these logs every request, probe and SQL statement: no secret (LogExportAuditTests), but it
+        // multiplies the exported log volume, and the free ingestion allowance is the cost limit (SPEC §5.7).
+        Assert.Equal("Warning", Configuration[$"Logging:LogLevel:{category}"]);
+    }
+
     private static IConfigurationRoot LoadConfiguration()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

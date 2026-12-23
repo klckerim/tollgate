@@ -40,6 +40,18 @@ public sealed class GatewayOptionsTests
     }
 
     [Theory]
+    [InlineData("https://user:secret@provider.example/v1")]
+    [InlineData("https://provider.example/v1?key=secret")]
+    [InlineData("https://provider.example/v1#secret")]
+    public void Provider_base_url_carries_no_credential(string baseUrl)
+    {
+        var options = ValidOptions();
+        options.Providers["primary"].BaseUrl = baseUrl;
+
+        AssertFails(options, "Weir:Providers:primary:BaseUrl");
+    }
+
+    [Theory]
     [InlineData("http://provider.example/v1", "key", false)]
     [InlineData("http://localhost:8080/v1", "key", true)]
     [InlineData("http://127.0.0.1:8080/v1", "key", true)]
@@ -93,6 +105,28 @@ public sealed class GatewayOptionsTests
         AssertFails(options, "MaxRequestBodyBytes");
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Max_request_json_values_must_be_positive(long values)
+    {
+        var options = ValidOptions();
+        options.MaxRequestJsonValues = values;
+
+        AssertFails(options, "MaxRequestJsonValues");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(65)]
+    public void Max_request_json_depth_must_be_serializable(int depth)
+    {
+        var options = ValidOptions();
+        options.MaxRequestJsonDepth = depth;
+
+        AssertFails(options, "MaxRequestJsonDepth");
+    }
+
     [Fact]
     public void Max_response_body_must_be_positive()
     {
@@ -135,9 +169,27 @@ public sealed class GatewayOptionsTests
         attempt.Timeouts.AttemptSeconds = seconds;
         var overall = ValidOptions();
         overall.Timeouts.OverallSeconds = seconds;
+        var connect = ValidOptions();
+        connect.Timeouts.ConnectSeconds = seconds;
+        var bodyRead = ValidOptions();
+        bodyRead.Timeouts.BodyReadSeconds = seconds;
 
         AssertFails(attempt, "Weir:Timeouts:AttemptSeconds");
         AssertFails(overall, "Weir:Timeouts:OverallSeconds");
+        AssertFails(connect, "Weir:Timeouts:ConnectSeconds");
+        AssertFails(bodyRead, "Weir:Timeouts:BodyReadSeconds");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(double.NaN)]
+    public void Minimum_request_body_rate_must_be_positive(double bytesPerSecond)
+    {
+        var options = ValidOptions();
+        options.Timeouts.MinRequestBodyBytesPerSecond = bytesPerSecond;
+
+        AssertFails(options, "Weir:Timeouts:MinRequestBodyBytesPerSecond");
     }
 
     [Theory]
@@ -190,6 +242,7 @@ public sealed class GatewayOptionsTests
 
         Assert.Equal(TimeSpan.FromSeconds(30), timeouts.Attempt);
         Assert.Equal(TimeSpan.FromSeconds(60), timeouts.Overall);
+        Assert.Equal(TimeSpan.FromSeconds(5), timeouts.Connect);
     }
 
     [Fact]

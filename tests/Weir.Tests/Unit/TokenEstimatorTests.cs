@@ -61,6 +61,27 @@ public sealed class TokenEstimatorTests
         Assert.Equal(2 + 4 + 1 + 2 + """{"city":"Ankara"}""".Length, estimate.PromptTokens);
     }
 
+    [Fact]
+    public void Legacy_function_call_in_earlier_messages_adds_the_utf8_byte_length_of_its_compact_json()
+    {
+        // The deprecated single `function_call` on an assistant message (name + arguments) is sent back to the model as
+        // prompt, like `tool_calls`; counted like the legacy `functions`, by size.
+        const string FunctionCall = """{"name":"hava_durumu","arguments":"{\"city\":\"İstanbul\"}"}""";
+        var body = Body($$"""
+            {"messages":[
+              {"role":"user","content":"hello world"},
+              {"role":"assistant","content":null,"function_call": {{JsonNode.Parse(FunctionCall)!.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true })}}},
+              {"role":"function","name":"hava_durumu","content":"hello world"},
+              {"role":"assistant","content":null,"function_call":null}
+            ]}
+            """);
+
+        var estimate = _estimator.Estimate(body);
+
+        // The escaped quotes inside "arguments" stay escaped in the compact JSON: \" is 2 bytes, as the client sent it.
+        Assert.Equal(2 + 2 + Encoding.UTF8.GetByteCount(FunctionCall), estimate.PromptTokens);
+    }
+
     [Theory]
     [InlineData("<|endoftext|>")]
     [InlineData("<|endofprompt|>")]
@@ -78,7 +99,7 @@ public sealed class TokenEstimatorTests
     [InlineData("""{"messages":"not an array"}""")]
     [InlineData("""{"messages":[42, "text", ["nested"], null, {"role":"user"}, {"content":null}]}""")]
     [InlineData("""{"messages":[{"content":[{"type":"text"}, {"type":"text","text":null}, null]}]}""")]
-    [InlineData("""{"messages":[{"role":"user","content":"hello world"}],"tools":null,"response_format":null}""", 2)]
+    [InlineData("""{"messages":[{"role":"user","content":"hello world"}],"tools":null,"response_format":null,"functions":null}""", 2)]
     [InlineData("""{}""")]
     public void Malformed_messages_count_as_no_prompt_tokens_without_throwing(string json, long expected = 0)
     {
@@ -137,6 +158,24 @@ public sealed class TokenEstimatorTests
         var estimate = _estimator.Estimate(body);
 
         Assert.Equal(2 + Encoding.UTF8.GetByteCount(Tools) + Encoding.UTF8.GetByteCount(ResponseFormat), estimate.PromptTokens);
+    }
+
+    [Fact]
+    public void Legacy_functions_add_the_utf8_byte_length_of_their_compact_json_like_tools()
+    {
+        // The deprecated `functions` field carries the same schemas as `tools`, and providers that still accept it bill
+        // it as prompt: it must not be free.
+        const string Functions = """[{"name":"hava_durumu","description":"İstanbul'da bugün hava nasıl?","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}]""";
+        var body = Body($$"""
+            {
+              "messages": [{"role":"user","content":"hello world"}],
+              "functions": {{JsonNode.Parse(Functions)!.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true })}}
+            }
+            """);
+
+        var estimate = _estimator.Estimate(body);
+
+        Assert.Equal(2 + Encoding.UTF8.GetByteCount(Functions), estimate.PromptTokens);
     }
 
     [Fact]

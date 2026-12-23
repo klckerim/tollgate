@@ -60,6 +60,10 @@ public sealed partial class ChatCompletionHandler(
         StatusCodes.Status503ServiceUnavailable, "api_error", "service_unavailable",
         "The service is temporarily unavailable. Try again later.");
 
+    private static readonly ApiError BodyReadTimeout = new(
+        StatusCodes.Status408RequestTimeout, "invalid_request_error", "request_timeout",
+        "The request body was not received in time.");
+
     private static readonly ApiError InternalError = new(
         StatusCodes.Status500InternalServerError, "api_error", "internal_error", "An internal error occurred.");
 
@@ -67,11 +71,31 @@ public sealed partial class ChatCompletionHandler(
     {
         ArgumentNullException.ThrowIfNull(context);
         var tenant = context.GetTenant();
-        var call = new Call(tenant.Id, tenant.Name, timeProvider.GetTimestamp(), context.Features.Get<RequestOutcome>());
+        var call = new Call(
+            tenant.Id, tenant.Name, timeProvider.GetTimestamp(), context.Features.Get<RequestOutcome>(), context.GetRequestId());
         var aborted = context.RequestAborted;
 
         var limit = options.Value.MaxRequestBodyBytes;
-        var body = await RequestBody.ReadAsync(context.Request, limit, aborted);
+        ReadOnlyMemory<byte>? body;
+        using (var deadline = new CancellationTokenSource(options.Value.Timeouts.BodyRead, timeProvider))
+        using (var reading = CancellationTokenSource.CreateLinkedTokenSource(aborted, deadline.Token))
+        {
+            try
+            {
+                body = await RequestBody.ReadAsync(context.Request, limit, reading.Token);
+            }
+            catch (Exception exception) when (!aborted.IsCancellationRequested
+                && ((deadline.IsCancellationRequested && exception is OperationCanceledException)
+                    || exception is BadHttpRequestException { StatusCode: StatusCodes.Status408RequestTimeout }))
+            {
+                // Our deadline, or Kestrel's minimum data rate: either way the body came too slowly, and holding the
+                // concurrency slot for it would let a slow client starve everyone (SPEC §5.3). The rest of the body is
+                // not worth draining.
+                context.Response.Headers.Connection = "close";
+                return await RejectAsync(call, BodyReadTimeout);
+            }
+        }
+
         if (body is null)
         {
             return await RejectAsync(call, new ApiError(
@@ -79,7 +103,11 @@ public sealed partial class ChatCompletionHandler(
                 $"The request body is larger than {limit} bytes."));
         }
 
-        if (!ChatRequest.TryParse(body.Value, out var request, out var invalid))
+        if (!ChatRequest.TryParse(
+                body.Value,
+                new JsonShapeLimits(options.Value.MaxRequestJsonValues, options.Value.MaxRequestJsonDepth),
+                out var request,
+                out var invalid))
         {
             return await RejectAsync(call, invalid);
         }
@@ -581,6 +609,7 @@ public sealed partial class ChatCompletionHandler(
             LatencyMs = (int)Math.Min(int.MaxValue, timeProvider.GetElapsedTime(call.StartedAt).TotalMilliseconds),
             Attempts = call.Attempts,
             FallbackUsed = call.FallbackUsed,
+            TraceId = call.TraceId,
         };
     }
 
@@ -601,8 +630,10 @@ public sealed partial class ChatCompletionHandler(
     }
 
     /// <summary>What the log row needs to know about the request so far.</summary>
-    private sealed class Call(Guid tenantId, string tenantName, long startedAt, RequestOutcome? outcome)
+    private sealed class Call(Guid tenantId, string tenantName, long startedAt, RequestOutcome? outcome, string? traceId)
     {
+        public string? TraceId { get; } = traceId;
+
         public Guid TenantId { get; } = tenantId;
 
         public string TenantName { get; } = tenantName;

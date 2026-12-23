@@ -20,7 +20,13 @@ public static class RateLimitingExtensions
             .ValidateOnStart();
         builder.Services.AddSingleton<IValidateOptions<ForwardedHeadersSettings>, ForwardedHeadersSettingsValidator>();
 
+        builder.Services.AddOptions<ConcurrencyLimitOptions>()
+            .Bind(builder.Configuration.GetSection(ConcurrencyLimitOptions.SectionName))
+            .Validate(o => o.MaxRequests > 0, $"{ConcurrencyLimitOptions.SectionName}:MaxRequests must be positive.")
+            .ValidateOnStart();
+
         builder.Services.AddSingleton<ClientIpRateLimiter>();
+        builder.Services.AddSingleton<ChatCompletionConcurrencyLimiter>();
         builder.Services.AddSingleton<TenantRateLimiter>();
         return builder;
     }
@@ -97,4 +103,42 @@ public static class RateLimitingExtensions
             await next(context);
         });
     }
+
+    /// <summary>
+    /// The global concurrent-request limit (SPEC §5.3) on endpoints marked <see cref="ConcurrencyLimitedMetadata"/>
+    /// (chat completions); place it after the per-tenant limiter. It runs before the endpoint reads the body or
+    /// reserves budget, and the slot is held until the response has been written, so the limit bounds what each request
+    /// buffers. A refused request gets <c>503 server_overloaded</c> and no <c>request_log</c> row; it is counted in
+    /// <c>weir.requests</c> only.
+    /// </summary>
+    public static IApplicationBuilder UseChatCompletionConcurrencyLimit(this IApplicationBuilder app)
+    {
+        var limiter = app.ApplicationServices.GetRequiredService<ChatCompletionConcurrencyLimiter>();
+        return app.Use(async (context, next) =>
+        {
+            if (context.GetEndpoint()?.Metadata.GetMetadata<ConcurrencyLimitedMetadata>() is null)
+            {
+                await next(context);
+                return;
+            }
+
+            using var lease = limiter.Acquire();
+            if (!lease.IsAcquired)
+            {
+                context.Response.Headers.RetryAfter = ServerOverloadedRetryAfterSeconds;
+                await OpenAiErrors.WriteAsync(
+                    context, StatusCodes.Status503ServiceUnavailable, "api_error", ServerOverloaded,
+                    "The server is handling too many requests. Retry after the number of seconds in the Retry-After header.");
+                return;
+            }
+
+            await next(context);
+        });
+    }
+
+    /// <summary>The error code and <c>weir.requests</c> outcome of the concurrency limit.</summary>
+    public const string ServerOverloaded = "server_overloaded";
+
+    // A slot frees when any request in flight ends, so there is no real wait to announce: 1 s, the smallest value.
+    private const string ServerOverloadedRetryAfterSeconds = "1";
 }

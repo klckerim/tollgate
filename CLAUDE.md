@@ -31,7 +31,9 @@ Read these before working:
   - Also `tenants deactivate --name <name>` and `tenants list`. Aliases must exist in `Weir:Aliases`; in Development, `appsettings.Development.json` defines the `mock` alias (MockProvider, step 9). stdout carries only the new key (`-v q` keeps `dotnet run`'s banner off stdout, so `KEY=$(…)` works); messages go to stderr; exit codes 0 ok, 1 failed, 2 bad arguments. The CLI never migrates: start the gateway once first. Keep `aspire.cli@<version>` in step with the Aspire packages.
   - The gateway's `launchSettings.json` sets `ASPNETCORE_ENVIRONMENT=Development`, so `dotnet run` also reads its user-secrets (e.g. `ConnectionStrings:weir`). The AppHost starts the gateway with the same launch profile, so under the AppHost it reads them too (provider keys `Weir:Providers:<name>:ApiKey`), even though the AppHost itself runs as `Production`.
 - MockProvider (SPEC §5.8): under the AppHost on `http://localhost:5090`; the gateway gets its address as `Weir__Providers__mock__BaseUrl`. Switch modes with `curl -X POST localhost:5090/_control/mode -H "Authorization: Bearer $TOKEN" -d '{"mode":"server_error"}'` (`ok | rate_limited | server_error | slow | hang`); the token is generated once: `dotnet dnx --yes aspire.cli@17.0.2 -- secret get Parameters:mock-control-token --environment Production --apphost src/Weir.AppHost/Weir.AppHost.csproj`. Without `MockProvider:ControlToken` (e.g. a plain `dotnet run`) the control endpoint is off (404).
+- Local acceptance demo: `scripts/demo.sh` with the AppHost running in another terminal (Enter between steps; `DEMO_AUTO=1` runs straight through). Creates and deactivates its own tenants; steps 2 and 5 call Groq. Prints each request's `x-weir-request-id` (= trace id = `request_log.trace_id`) with a dashboard trace link; open the AppHost's dashboard login link once first. What to look at: `docs/DEMO.md`.
 - Gateway overhead with k6 (SPEC §6): `GATEWAY_URL=http://host.docker.internal:5081 WEIR_KEY=... load/run-overhead.sh` against a Release gateway on 5081 next to the AppHost (the Aspire CLI only runs Debug builds); steps and results in `load/README.md`. k6 runs from a pinned Docker image, nothing to install.
+- Upstream calls hang ~30 s on cold connects: `dotnet run scripts/dns-check.cs` checks this machine's resolver with uncached names (exit 1 = slow). Cause, fix and where to look in the dashboard: `docs/troubleshooting.md`.
 - Format check: `dotnet format --verify-no-changes`
 - Add a migration: `dotnet tool restore` once, then `dotnet ef migrations add <Name> --project src/Weir.Gateway --output-dir Data/Migrations`. `Migrations_are_up_to_date_with_the_model` fails if the model changes without one.
 
@@ -58,6 +60,9 @@ Read these before working:
   - Exception: settle, release and the usage-log write use `CancellationToken.None` with their own short timeout — they must complete even if the client disconnects (SPEC §5.4). The reserve statement too, once sent: the request token only covers getting a connection, because a cancellation after the commit would leak the reservation. If `RequestAborted` has fired by the time the reserve returns, release at once and don't go upstream (ADR-0002).
 - Use `TimeProvider` for all time, so day boundaries are testable.
   - Exception: the BCL rate limiters (`System.Threading.RateLimiting`) keep their own clock and take no `TimeProvider`. Rate-limit tests exhaust a small bucket instead of moving time.
+  - Exception: the database statement timeouts (`Weir:Budget:TimeoutSeconds`: `BudgetStore` reserve / settle / release, `RequestLogWriter`) run on the real clock on purpose. They guard against a real database that hangs; on the app's clock a test that fakes time would make them never fire, and the statement would hang the test. Tests that need them to fire set 1 s and hold a real row lock (`Settle_gives_up_after_its_timeout_and_changes_nothing`).
+  - Exception: Kestrel's `MinRequestBodyDataRate` (`Weir:Timeouts:MinRequestBodyBytesPerSecond`) runs on Kestrel's own heartbeat and takes no `TimeProvider`; the test server has no Kestrel, so tests check the configured value and simulate the 408 with a body stream that fails like Kestrel's. The body-read deadline (`BodyReadSeconds`) does use `TimeProvider`.
+  - Exception: `SocketsHttpHandler.ConnectTimeout` (`Weir:Timeouts:ConnectSeconds`) keeps the handler's own clock and takes no `TimeProvider`. The connect test sets 0.2 s of real time against a `ConnectCallback` that never completes. It doesn't cut a system DNS lookup that is already running (SPEC §5.5).
 - All timeouts and circuit-breaker settings come from configuration (SPEC §5.5).
 - Errors returned to clients use the OpenAI error shape (SPEC §5.1).
 
@@ -75,12 +80,14 @@ Read these before working:
 - Budget tests, especially concurrency (criterion 8) and day rollover (criterion 9), run against real PostgreSQL. Never an in-memory database.
 - Tests set small timeouts and breaker thresholds through configuration; no test should wait more than a few seconds.
 - Flaky tests are bugs: fix the root cause, never retry or skip.
-- A test that needs a timer to fire in a given phase (attempt timeout, overall deadline) drives the gateway's clock: `Microsoft.Extensions.Time.Testing.FakeTimeProvider` passed as `clock:`, wait until the fake provider has the call, then `Advance`. Never a real-time window. The hand-written `Infrastructure/FakeTimeProvider` only fixes the date; its timers are real.
+- A test that needs a timer to fire in a given phase (attempt timeout, overall deadline) drives the gateway's clock: `Microsoft.Extensions.Time.Testing.FakeTimeProvider` passed as `clock:`, wait until the fake provider has the call, then `Advance`. Never a real-time window. Every test that moves time uses that same `FakeTimeProvider`.
+  - Exception: `Infrastructure/FixedDateClock`, `BudgetGateway`'s default, fixes the date but keeps real timers. Tests that let one short timeout fire on its own (e.g. `Primary_timeout_before_the_body_was_sent_releases_and_the_secondary_serves`) rely on it: with `FakeTimeProvider` as the default their timers never fire and they hang. Driving each of them would mean rewriting at least 9 tests (the ones that hung before the run was cut off) for no gain, since no phase race decides their outcome.
 - Unit tests for pure logic: estimator, key hashing, pricing, the fallback decision table.
 
 ## Definition of done (every step)
 - `dotnet build` with zero warnings, `dotnet test` green, `dotnet format` clean.
 - Never commit while `scripts/verify.sh full` is red, even when the failing test looks unrelated to the change: stop and ask.
+- A commit that changes only documentation (Markdown, no code, config or scripts) may skip the local `verify.sh`; CI runs it on push.
 - New behavior is covered by a test.
 - Committed with a Conventional Commit message, e.g. `feat(budget): reserve tokens atomically`.
 - SPEC or an ADR updated if the step changed a decision.

@@ -14,13 +14,15 @@ namespace Weir.Tests.Infrastructure;
 /// Hosts the gateway in memory against the given database. Pass <see cref="UnreachableDatabase"/> for tests that
 /// don't need one, or null to leave the connection string unset. <paramref name="settings"/> are configuration
 /// overrides; <paramref name="timeProvider"/> replaces the app's clock; <paramref name="providers"/> replaces the
-/// network handler of each named provider client, so no request leaves the process.
+/// network handler of each named provider client, so no request leaves the process; <paramref name="configureServices"/>
+/// runs last, for test-only services such as exporters.
 /// </summary>
 public sealed class WeirAppFactory(
     string? connectionString,
     IReadOnlyDictionary<string, string?>? settings = null,
     TimeProvider? timeProvider = null,
-    IReadOnlyDictionary<string, FakeProvider>? providers = null) : WebApplicationFactory<Program>
+    IReadOnlyDictionary<string, FakeProvider>? providers = null,
+    Action<IServiceCollection>? configureServices = null) : WebApplicationFactory<Program>
 {
     /// <summary>Nothing listens on port 1, so connecting fails at once.</summary>
     public const string UnreachableDatabase = "Host=127.0.0.1;Port=1;Database=none;Username=none;Password=none;Timeout=1";
@@ -47,6 +49,8 @@ public sealed class WeirAppFactory(
         // In-process requests have no remote address, so every test request shares one per-IP partition; keep it out
         // of the way unless a test sets its own limit.
         builder.UseSetting("Weir:IpRateLimit:PermitsPerMinute", "1000000");
+        // Burst tests (criterion 8) fire many requests at once; only the concurrency-limit tests set a small limit.
+        builder.UseSetting("Weir:ConcurrencyLimit:MaxRequests", "1000000");
         foreach (var (key, value) in settings ?? new Dictionary<string, string?>())
         {
             builder.UseSetting(key, value);
@@ -68,6 +72,8 @@ public sealed class WeirAppFactory(
                     // The fake is shared by the test; don't let the factory dispose it with a handler rotation.
                     .SetHandlerLifetime(Timeout.InfiniteTimeSpan);
             }
+
+            configureServices?.Invoke(services);
         });
     }
 
