@@ -89,6 +89,8 @@ public sealed class BudgetGateway(
             new StringContent(body, Encoding.UTF8, "application/json"),
             cancellationToken ?? CancellationToken);
 
+    public Task<HttpResponseMessage> GetAsync(string path) => client.GetAsync(path, CancellationToken);
+
     /// <summary>The app's own estimate for <paramref name="body"/>.</summary>
     public long Estimate(string body) => EstimateParts(body).Total;
 

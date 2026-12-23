@@ -35,6 +35,7 @@ app.UseClientIpRateLimit();
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseTenantRateLimit();
+app.UseChatCompletionConcurrencyLimit();
 
 app.MapHealthEndpoints();
 app.MapV1Endpoints();

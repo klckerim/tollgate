@@ -49,6 +49,8 @@ public sealed class WeirAppFactory(
         // In-process requests have no remote address, so every test request shares one per-IP partition; keep it out
         // of the way unless a test sets its own limit.
         builder.UseSetting("Weir:IpRateLimit:PermitsPerMinute", "1000000");
+        // Burst tests (criterion 8) fire many requests at once; only the concurrency-limit tests set a small limit.
+        builder.UseSetting("Weir:ConcurrencyLimit:MaxRequests", "1000000");
         foreach (var (key, value) in settings ?? new Dictionary<string, string?>())
         {
             builder.UseSetting(key, value);

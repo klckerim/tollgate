@@ -23,8 +23,10 @@ public sealed class GatewayOptions
 
     /// <summary>
     /// Larger (decompressed) provider responses fail the attempt, so a misbehaving provider can't exhaust memory.
+    /// 4 MiB: far above any real non-streaming completion, small enough that the concurrency limit × this stays within
+    /// a small instance's memory (SPEC §5.1, §12).
     /// </summary>
-    public long MaxResponseBodyBytes { get; set; } = 16 * 1024 * 1024;
+    public long MaxResponseBodyBytes { get; set; } = 4 * 1024 * 1024;
 
     /// <summary>
     /// Completion tokens reserved when the request sets neither <c>max_completion_tokens</c> nor <c>max_tokens</c>

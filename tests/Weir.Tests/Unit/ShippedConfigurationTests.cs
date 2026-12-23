@@ -62,6 +62,16 @@ public sealed class ShippedConfigurationTests
         Assert.Equal(300, Configuration.GetSection(IpRateLimitOptions.SectionName).Get<IpRateLimitOptions>()?.PermitsPerMinute);
     }
 
+    [Fact]
+    public void Shipped_configuration_limits_concurrent_chat_completions_and_response_bodies()
+    {
+        // Together they bound what requests in flight can buffer (SPEC §12).
+        Assert.Equal(32, Configuration.GetSection(ConcurrencyLimitOptions.SectionName).Get<ConcurrencyLimitOptions>()?.MaxRequests);
+        Assert.Equal(4 * 1024 * 1024, Configuration.GetSection(GatewayOptions.SectionName).Get<GatewayOptions>()?.MaxResponseBodyBytes);
+        Assert.Equal(4 * 1024 * 1024, new GatewayOptions().MaxResponseBodyBytes);
+        Assert.Equal(32, new ConcurrencyLimitOptions().MaxRequests);
+    }
+
     [Theory]
     [InlineData("Microsoft.AspNetCore")]
     [InlineData("Microsoft.EntityFrameworkCore")]
