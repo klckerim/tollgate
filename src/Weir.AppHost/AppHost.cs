@@ -1,3 +1,5 @@
+using Microsoft.Extensions.DependencyInjection;
+
 var builder = DistributedApplication.CreateBuilder(args);
 
 // Generated once, then kept in the AppHost's secrets (`aspire secret get Parameters:postgres-password`), so the
@@ -43,6 +45,7 @@ var gateway = builder.AddDotnetProject("gateway", "../Weir.Gateway/Weir.Gateway.
     .WithEnvironment("Weir__Providers__mock__BaseUrl", ReferenceExpression.Create($"{mockProvider.GetEndpoint("http")}/v1"))
     .WaitFor(mockProvider)
     .WithEnvironment("Weir__Admin__ApiKey", adminApiKey)
+    .WithEnvironment(PassDashboardUrl)
     .WithHttpHealthCheck("/health/ready");
 
 // k6 only (load/README.md): every k6 request comes from one address, so the per-IP limiter would answer 429 long
@@ -54,3 +57,25 @@ if (builder.Configuration["LoadTest:IpPermitsPerMinute"] is { Length: > 0 } ipPe
 }
 
 builder.Build().Run();
+
+// The Console links each request to its trace (SPEC §14.4), so the gateway needs the dashboard's address. Its port is
+// allocated per AppHost start, so it can't be configured: environment callbacks run after endpoints are allocated, and
+// the dashboard is a resource of the model by then. Same lookup as Aspire's own OTLP wiring (resource
+// "aspire-dashboard", endpoint "https", else "http"). Not found (dashboard disabled, or a renamed resource in a later
+// Aspire version) → the variable stays unset and /admin/info returns dashboardUrl: null: the Console only loses its
+// trace links.
+static void PassDashboardUrl(EnvironmentCallbackContext context)
+{
+    var model = context.ExecutionContext.Services.GetRequiredService<DistributedApplicationModel>();
+    if (model.Resources.FirstOrDefault(r => r.Name == "aspire-dashboard") is not IResourceWithEndpoints dashboard)
+    {
+        return;
+    }
+
+    var https = dashboard.GetEndpoint("https");
+    var endpoint = https.Exists ? https : dashboard.GetEndpoint("http");
+    if (endpoint.Exists)
+    {
+        context.EnvironmentVariables["Weir__Admin__DashboardUrl"] = endpoint;
+    }
+}

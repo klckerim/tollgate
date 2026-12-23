@@ -65,6 +65,7 @@ public static class AdminEndpoints
                 current.MockControl.Targets.Values.Any(t => !string.IsNullOrEmpty(t.BaseUrl) && !string.IsNullOrEmpty(t.Token))));
         });
         admin.MapAdminRequests();
+        admin.MapAdminTenants();
 
         return app;
     }

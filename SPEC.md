@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.27 · Owner: Kerim · Last updated: 2026-12-24
+Status: Draft v0.28 · Owner: Kerim · Last updated: 2026-12-24
 
 ---
 
@@ -519,9 +519,9 @@ JSON, camelCase. Read-only, except the chaos switch, which changes MockProvider'
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/admin/info` | `{ dashboardUrl, chaosEnabled }`. `dashboardUrl` = `Weir:Admin:DashboardUrl` (set by the AppHost; null if unknown; an absolute http(s) URL, otherwise startup fails, because the Console turns it into links) |
+| GET | `/admin/info` | `{ dashboardUrl, chaosEnabled }`. `dashboardUrl` = `Weir:Admin:DashboardUrl` (set by the AppHost from the dashboard resource's allocated `https` endpoint, else `http`, because the port changes per start; null if unknown; an absolute http(s) URL, otherwise startup fails, because the Console turns it into links) |
 | GET | `/admin/requests` | `request_log` rows, newest first (by `id`), joined with the tenant's name. Query: `tenantId` (uuid), `outcome`, `traceId`, `before` (an `id`; keyset pagination), `limit` (1–200, default 50). Response: `{ items, nextBefore }` (`nextBefore` null on the last page) |
-| GET | `/admin/tenants` | Every tenant, active or not: `id, name, keyPrefix, isActive, rpmLimit, dailyTokenLimit, allowedAliases, day, usedTokens, reservedTokens, remainingTokens`. `day` is today's UTC date from the gateway's `TimeProvider`; no `daily_usage` row → 0 used, 0 reserved. `remainingTokens` = max(0, limit − used − reserved), as in `x-weir-budget-remaining` |
+| GET | `/admin/tenants` | Every tenant, active or not: `id, name, keyPrefix, isActive, rpmLimit, dailyTokenLimit, allowedAliases, day, usedTokens, reservedTokens, remainingTokens`. `day` is today's UTC date from the gateway's `TimeProvider`; no `daily_usage` row → 0 used, 0 reserved. `remainingTokens` = max(0, limit − used − reserved), as in `x-weir-budget-remaining`. Response: `{ items }`, ordered by name. The field list is fixed; no key hash |
 | GET | `/admin/chaos/mode` | Current mode of every configured MockProvider: `{ targets: [{ target, mode }] }`; a target that doesn't answer is listed with `mode: null` |
 | POST | `/admin/chaos/mode` | Body `{ "mode": "ok" \| "rate_limited" \| "server_error" \| "slow" \| "hang" }`, plus an optional `"target": "a" \| "b"` (default `a`, §14.5). Forwarded to MockProvider's `POST /_control/mode` |
 

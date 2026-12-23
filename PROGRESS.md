@@ -1,6 +1,8 @@
 # Progress
 
 ## Last session
+2026-12-24 (4) — **Error codes in one place** (`9f18390`, user's request before step 4): typed `Endpoints/ErrorCode` (private ctor, `All`, `TryParse`); `ApiError`, `OpenAiErrors` and the log row take only `ErrorCode`, so an undefined code doesn't compile; `/admin/requests` validates `outcome` with `ErrorCode.TryParse`. Test `Admin_requests_outcome_filter_finds_every_error_code_the_gateway_can_produce` (one row per code, each filter finds exactly its row), mutation-checked (filter excluding one code → 2 red). **Console step 4 done** (C7): `Admin/AdminTenants.cs` (`GET /admin/tenants`: every tenant, left join on today's `daily_usage`, `{ items }` ordered by name, remaining in decimal so a saturated `used_tokens` can't wrap), `BudgetStore.UtcToday` shared by reserve and the endpoint; AppHost passes `Weir__Admin__DashboardUrl` from an environment callback (dashboard resource `aspire-dashboard`, endpoint `https` else `http`; the same lookup Aspire's OTLP wiring uses). Verified live on two AppHost starts: `/admin/info` followed the dashboard port (54919 → 58940); `/admin/tenants` returned 31 tenants with the 11 SPEC fields. 6 integration + 4 unit tests; two mutation checks (day filter dropped → 2 red; system clock instead of `TimeProvider` → 3 red). SPEC v0.28 §14.4. `verify.sh full` green, 684/684.
+
 2026-12-24 (3) — **Console step 3 done** (`21be6f6`, C4–C6): `Admin/AdminRequests.cs` (`GET /admin/requests`: tenant / outcome / tenant-scoped trace filters, keyset paging with `limit + 1`, fixed 18-field row, hand-parsed query → OpenAI-shaped 400 incl. repeated parameters), migration `AddRequestLogTraceIdIndex`. 21 tests (45 cases) incl. a real chat completion found by its `x-weir-request-id`. Two mutation checks (tenant filter dropped → 4 red; `Take(limit)` → 5 red). code-reviewer + security-reviewer: no blockers; added the 401 theory on `/admin/requests`, the `limit=200` boundary and a comment on keyset paging vs late commits; rest → open questions. `verify.sh full` green, 670/670.
 
 2026-12-24 (2) — PR #6 merged by the user; `vulnerable-packages.yml` dispatched on `main`: green. **Console step 2 done** (`7a76062`, C1–C3): `Admin/` (`AdminOptions` + validator, `AdminKey` scheme with SHA-256 + `FixedTimeEquals`, `Admin` policy, `GET /admin/info`), shared `Auth/BearerToken`, AppHost `admin-api-key` parameter (generated, persisted), SPEC v0.27 (§14.3 404 catch-all wording, §14.4 `DashboardUrl` must be absolute http(s)). Gotcha: `FallbackPolicy` challenges unmatched paths with the tenant scheme (401), so unset → anonymous 404 catch-all, and inside the authorized group a 404 catch-all keeps a typo'd `/admin` route from looking like a rejected admin key. code-reviewer + security-reviewer: no blockers; fixed: group 404 catch-all, half-configured chaos target not counted, `DashboardUrl` without user info, inaccurate "only the hash is kept" comment. Two mutation checks (`Matches` always true → 4 red; group catch-alls removed → 4 red). `verify.sh full` green, 625/625.
@@ -187,8 +189,8 @@ Next, in this order (decisions already made by the user):
 Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `main` (dispatch and schedule), so `audit` mode works on a runner.
 
 ## Next step
-- **Console step 4** (SPEC §14.4, C7): `GET /admin/tenants` + AppHost `Weir__Admin__DashboardUrl` (check first whether the AppHost can pass the dashboard URL reliably).
-- Carried from step 2's reviews: AppHost must set `Weir__Admin__DashboardUrl` (step 4, already planned; until then `/admin/info` returns `dashboardUrl: null` locally). Chaos targets get startup validation in step 5 (today `chaosEnabled` only requires a non-empty `BaseUrl` and `Token`). Admin key has a length rule only, no entropy rule; the AppHost generates it, and the production protection of `/admin` is decided at deploy (§14.1). Checked by the user (2026-12-24): the Aspire dashboard masks `Weir__Admin__ApiKey` in the gateway's environment view.
+- **Console step 5** (SPEC §14.4–14.5, C8): chaos proxy (`/admin/chaos/mode`), `mockprovider-b`, `mock-b`, `local-fallback`; startup validation of chaos targets. code-reviewer + security-reviewer before committing.
+- Carried from step 2's reviews: ~~AppHost must set `Weir__Admin__DashboardUrl`~~ (done in step 4). Chaos targets get startup validation in step 5 (today `chaosEnabled` only requires a non-empty `BaseUrl` and `Token`). Admin key has a length rule only, no entropy rule; the AppHost generates it, and the production protection of `/admin` is decided at deploy (§14.1). Checked by the user (2026-12-24): the Aspire dashboard masks `Weir__Admin__ApiKey` in the gateway's environment view.
 
 ## Weir Console milestone (roadmap item 3) — plan approved 2026-12-24
 User's decisions: admin key pasted by the operator (`sessionStorage`); e2e smoke local only (`verify.sh e2e`), Chromium only; `mockprovider-b` + `local-fallback` alias approved (add in step 5 without asking); `npm audit` fails on any production advisory, high/critical only for dev dependencies (rationale as a comment in `verify.sh`); Node = Active LTS 26 locally and in CI (`.nvmrc`); no UI library, design tokens for screenshot-quality look; `/admin` production protection decided at deploy. code-reviewer + security-reviewer before committing steps 2, 3 and 5. Stop and wrap up when context nears 50 %.
@@ -198,7 +200,7 @@ User's decisions: admin key pasted by the operator (`sessionStorage`); e2e smoke
 | 1 | SPEC §14, ADR-0006, CLAUDE.md | — | ✅ |
 | 2 | `Admin/`: options, `AdminKey` scheme, `/admin/info`, AppHost admin key | C1–C3 | ✅ `7a76062` |
 | 3 | `request_log(trace_id)` index + `GET /admin/requests` | C4–C6 | ✅ `21be6f6` |
-| 4 | `GET /admin/tenants`, AppHost `DashboardUrl` | C7 | |
+| 4 | `GET /admin/tenants`, AppHost `DashboardUrl` | C7 | ✅ |
 | 5 | Chaos proxy, `mockprovider-b`, `mock-b`, `local-fallback` | C8 | |
 | 6 | `src/Weir.Console` scaffold, AppHost Vite app, verify.sh + CI Node, key screen | C11 | |
 | 7 | Requests table | C9 | |
@@ -207,7 +209,7 @@ User's decisions: admin key pasted by the operator (`sessionStorage`); e2e smoke
 | 10 | Chaos panel | — | |
 | 11 | Playwright smoke, `verify.sh e2e`, `docs/CONSOLE.md` | C12 | |
 
-Risk to check in step 4: whether the AppHost can pass the dashboard URL reliably (else `demo.sh`'s discovery or a Console setting). `AddViteApp` (Aspire.Hosting.JavaScript 17.0.2) checked with Context7 in step 6.
+Step 4 risk resolved: the AppHost passes the dashboard URL reliably (environment callback, checked on two starts). It relies on Aspire's internal resource name `aspire-dashboard`; if a later Aspire renames it, `dashboardUrl` becomes null (trace links disappear, nothing fails): recheck on Aspire upgrades. `AddViteApp` (Aspire.Hosting.JavaScript 17.0.2) checked with Context7 in step 6.
 
 ## Local acceptance demo (roadmap item 2) — 2026-12-23
 - `scripts/demo.sh`, run next to the AppHost; Enter between steps, `DEMO_AUTO=1` for a scripted run (exit 1 if a status was unexpected). Steps: `/v1/models`, `fast` → Groq, invalid key 401, alias not allowed 403, fallback (mock `server_error` → Groq, `x-weir-attempts: 2`, mock back to `ok`), RPM 429 with `Retry-After`, budget 429 `budget_exceeded`, nesting / value-count 400s, `request_log` rows via psql. dns-check runs first and warns when slow.
