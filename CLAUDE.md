@@ -49,10 +49,11 @@ Read these before working:
   - Local tools (`dotnet-tools.json`): `dotnet-ef`
   - Security pins: `YamlDotNet` 18.1.2 in `Weir.AppHost` (transitive from `Aspire.Hosting` 17.0.2 / `KubernetesClient`, which allow 18.1.0; GHSA-r5w3-c3gf-w53h, CVE-2026-142212, fixed in 18.1.2). Pinned as a direct reference in the only project that needs it. Remove the pin once Aspire itself requires a fixed version. A new security pin needs no approval, but it gets a line here.
   - Tests: xUnit v3, `Microsoft.AspNetCore.Mvc.Testing`, `Testcontainers.PostgreSql`, `Microsoft.Extensions.TimeProvider.Testing` (its `FakeTimeProvider` drives timers). No VSTest packages (`Microsoft.NET.Test.Sdk`, `xunit.runner.visualstudio`): `dotnet test` and C# Dev Kit both run xunit.v3 natively over MTP.
+- Console (`src/Weir.Console`, npm, approved 2026-12-24, SPEC §14): `react`, `react-dom`, `vite`, `@vitejs/plugin-react`, `typescript`, `@types/react`, `@types/react-dom`, `vitest`, `jsdom`, `@testing-library/react`, `@testing-library/user-event`, `@testing-library/jest-dom`, `@playwright/test` (Chromium only), `eslint`, `typescript-eslint`, `eslint-plugin-react-hooks`, `prettier`. No UI component library, router or data-fetching library. Node: Active LTS major in `.nvmrc` (26), the same in CI.
 - Ask before adding anything else. In particular: no FluentAssertions (commercial license since v8; use xUnit `Assert`), no mocking library (fakes are hand-written), no MediatR, no Newtonsoft.Json.
 
 ## Code rules
-- Feature folders: `Auth/`, `Budget/`, `Routing/`, `Providers/`, `Usage/`, `Endpoints/`, `Data/`, `Cli/`, `RateLimiting/`. No repository layer over EF Core, no Clean Architecture project split.
+- Feature folders: `Auth/`, `Budget/`, `Routing/`, `Providers/`, `Usage/`, `Endpoints/`, `Data/`, `Cli/`, `RateLimiting/`, `Admin/` (Console endpoints, SPEC §14). No repository layer over EF Core, no Clean Architecture project split.
 - Keep `Program.cs` short: each feature registers itself through an extension method (`builder.AddBudget()`, `app.MapChatCompletions()`).
 - Nullable enabled, `TreatWarningsAsErrors`, file-scoped namespaces, records for DTOs.
 - EF Core for schema, migrations and simple queries. Budget reserve / settle / release are explicit SQL (SPEC §5.4).
@@ -67,7 +68,8 @@ Read these before working:
 - Errors returned to clients use the OpenAI error shape (SPEC §5.1).
 
 ## Never
-- Never log or store prompt/completion content, Weir API keys or provider keys.
+- Never log or store prompt/completion content, Weir API keys, the admin key or provider keys. The Console keeps content and tenant keys in React state only (SPEC §14.6).
+- Never send MockProvider's control token to the browser: chaos goes through `/admin/chaos/*` (SPEC §14.4).
 - Never forward the client's `Authorization` header upstream. Upstream headers are an allow-list (ADR-0001).
 - Never retry the same provider for a chat completion — it can bill twice. Falling back to the next target is the only retry (SPEC §5.5).
 - Never settle or release a reservation against "today": always use the day stored with the reservation (SPEC §5.4).

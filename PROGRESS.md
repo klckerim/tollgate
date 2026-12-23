@@ -1,6 +1,8 @@
 # Progress
 
 ## Last session
+2026-12-24 (1) — **PR #6 (`feat/v0` → `main`) opened**; the user merges once CI is green. Work continues on **`feat/console`**. **Weir Console planned:** SPEC v0.26 §14 (architecture, admin auth, endpoints, local fallback with `mockprovider-b`, screens, look, tests, criteria C1–C12), ADR-0006, CLAUDE.md (`Admin/` folder, approved npm packages, admin key / control token rules). No code yet.
+
 2026-12-23 (7) — **Request id for the demo (user's request after running it):** every `/v1/*` response carries `x-weir-request-id` = the request's W3C trace id, errors included; `request_log.trace_id` (migration `AddRequestLogTraceId`); SPEC v0.25 (§5.1, §5.6, AC 5b), 7 tests, two mutation checks. `demo.sh` prints per request the request id, the dashboard trace link and the log row by trace id, and per step the metric + filter; `docs/DEMO.md` has a per-step table (expected status → where to look → what you see). One full run; all 12 trace links rendered in headless Chrome and opened the right trace.
 
 2026-12-23 (6) — **Local acceptance demo (roadmap item 2) done:** `scripts/demo.sh` + `docs/DEMO.md`. One full run against the AppHost: 9/9 steps as expected, tenants deactivated on exit, trace chain of the fallback checked with `aspire otel spans`. Deploy-sizing recommendation from the user written down (open questions), not applied.
@@ -137,6 +139,7 @@ Previous: 2026-12-22 (2) — Follow-ups before step 10. Development-only `demo-f
 - [ADR-0002](docs/adr/0002-budget-enforcement-in-postgresql.md) — daily budget as one conditional upsert; settle/release + log in one statement; reserve not cancellable once sent; client gone after reserve → release, no upstream (Accepted).
 - [ADR-0004](docs/adr/0004-metric-names-and-genai-conventions.md) — `weir.*` metric names; GenAI semconv only for the stable `error.type` and duration buckets, with a mapping table (Accepted).
 - [ADR-0003](docs/adr/0003-settle-when-the-provider-may-have-billed.md) — settle at the estimate whenever the provider may have billed; release only when billing is impossible; re-reserve before a fallback (Accepted). Implemented in step 6.
+- [ADR-0006](docs/adr/0006-console-behind-admin-endpoints.md) — Console as a SPA over the gateway's `/admin`, separate admin key pasted by the operator, no new `/v1` headers, chaos through the gateway (Accepted).
 - [ADR-0005](docs/adr/0005-deploy-target-render-and-neon.md) — deploy to Render free web service + Neon free Postgres instead of Azure (**Proposed**; accepted at the deploy step after the listed checks).
 
 ## Findings for step 6 (from the 4.4 smoke test) — addressed in step 6
@@ -153,7 +156,7 @@ Previous: 2026-12-22 (2) — Follow-ups before step 10. Development-only `demo-f
 ## Roadmap (changed by the user, 2026-12-23)
 1. **Pre-deploy cleanup** — every open item that doesn't depend on the deploy platform (session of 2026-12-23).
 2. **Local acceptance demo** — `scripts/demo.sh` + `docs/DEMO.md`. ✅ 2026-12-23 (6).
-3. **Weir Console** — the v1 dashboard, moved before deploy: React + Vite + TypeScript; Playground, usage panel, chaos panel; read-only admin endpoints behind a separate admin key. Planned as its own milestone (spec + plan first).
+3. **Weir Console** — SPEC §14, ADR-0006, in progress on `feat/console` (plan below); moved before deploy: React + Vite + TypeScript; Playground, usage panel, chaos panel; read-only admin endpoints behind a separate admin key. Planned as its own milestone (spec + plan first).
 4. **Deploy (step 10)** — last. No deploy before the product has been seen and tested end to end through a UI locally.
 
 Platform: Azure is out. Candidate Render free web service + Neon free Postgres (both card-free, Frankfurt) — ADR-0005, **Proposed**; the user verifies that Render needs no card. SPEC v0.13 §9 carries the note. Nothing Azure-specific is built (OIDC, budget alert, Application Insights).
@@ -180,10 +183,27 @@ Next, in this order (decisions already made by the user):
 Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `main` (dispatch and schedule), so `audit` mode works on a runner.
 
 ## Next step
-- Before a demo on a new network: `dotnet run scripts/dns-check.cs` (`docs/troubleshooting.md`).
-- The user runs `scripts/demo.sh` themselves (roadmap item 2 is built and was run once, see below).
-- **Roadmap item 3 — Weir Console:** its own milestone, spec + plan first (React + Vite + TypeScript; Playground, usage panel, chaos panel; read-only admin endpoints behind a separate admin key).
-- Decide the deploy-sizing and slot questions below at the deploy step.
+- After PR #6 is merged: `gh workflow run vulnerable-packages.yml` once.
+- **Console step 2** (SPEC §14.3, C1–C3): `Admin/` options + `AdminKey` scheme + `/admin/info`, AppHost admin key parameter. code-reviewer + security-reviewer before the commit.
+
+## Weir Console milestone (roadmap item 3) — plan approved 2026-12-24
+User's decisions: admin key pasted by the operator (`sessionStorage`); e2e smoke local only (`verify.sh e2e`), Chromium only; `mockprovider-b` + `local-fallback` alias approved (add in step 5 without asking); `npm audit` fails on any production advisory, high/critical only for dev dependencies (rationale as a comment in `verify.sh`); Node = Active LTS 26 locally and in CI (`.nvmrc`); no UI library, design tokens for screenshot-quality look; `/admin` production protection decided at deploy. code-reviewer + security-reviewer before committing steps 2, 3 and 5. Stop and wrap up when context nears 50 %.
+
+| # | Work | Criteria | Status |
+|---|---|---|---|
+| 1 | SPEC §14, ADR-0006, CLAUDE.md | — | ✅ |
+| 2 | `Admin/`: options, `AdminKey` scheme, `/admin/info`, AppHost admin key | C1–C3 | |
+| 3 | `request_log(trace_id)` index + `GET /admin/requests` | C4–C6 | |
+| 4 | `GET /admin/tenants`, AppHost `DashboardUrl` | C7 | |
+| 5 | Chaos proxy, `mockprovider-b`, `mock-b`, `local-fallback` | C8 | |
+| 6 | `src/Weir.Console` scaffold, AppHost Vite app, verify.sh + CI Node, key screen | C11 | |
+| 7 | Requests table | C9 | |
+| 8 | Tenant panel | — | |
+| 9 | Playground | C10 | |
+| 10 | Chaos panel | — | |
+| 11 | Playwright smoke, `verify.sh e2e`, `docs/CONSOLE.md` | C12 | |
+
+Risk to check in step 4: whether the AppHost can pass the dashboard URL reliably (else `demo.sh`'s discovery or a Console setting). `AddViteApp` (Aspire.Hosting.JavaScript 17.0.2) checked with Context7 in step 6.
 
 ## Local acceptance demo (roadmap item 2) — 2026-12-23
 - `scripts/demo.sh`, run next to the AppHost; Enter between steps, `DEMO_AUTO=1` for a scripted run (exit 1 if a status was unexpected). Steps: `/v1/models`, `fast` → Groq, invalid key 401, alias not allowed 403, fallback (mock `server_error` → Groq, `x-weir-attempts: 2`, mock back to `ok`), RPM 429 with `Retry-After`, budget 429 `budget_exceeded`, nesting / value-count 400s, `request_log` rows via psql. dns-check runs first and warns when slow.
