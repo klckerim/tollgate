@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Weir.Gateway.Data;
+using Weir.Gateway.Endpoints;
 using Weir.Gateway.Usage;
 using Weir.Tests.Infrastructure;
 
@@ -71,6 +72,26 @@ public sealed class AdminRequestsTests(PostgresFixture postgres)
         var page = await env.GetPageAsync($"/admin/requests?outcome={outcome}");
 
         Assert.Equal(expectedSeedIndexes.Select(i => ids[i]).OrderDescending(), page.Ids);
+    }
+
+    [Fact]
+    public async Task Admin_requests_outcome_filter_finds_every_error_code_the_gateway_can_produce()
+    {
+        // ErrorCode is the only type the gateway's errors and log rows accept, so ErrorCode.All is every code it can
+        // write: each must be a valid filter that finds its own row and no other.
+        await using var env = await AdminEnvironment.StartAsync(postgres);
+        await env.SeedAsync(env.Alpha, errorCode: null);
+        var seeded = new Dictionary<string, long>();
+        foreach (var code in ErrorCode.All)
+        {
+            seeded[code.Value] = await env.SeedAsync(env.Alpha, code.Value, status: 400);
+        }
+
+        foreach (var (code, id) in seeded)
+        {
+            var page = await env.GetPageAsync($"/admin/requests?outcome={code}");
+            Assert.Equal([id], page.Ids);
+        }
     }
 
     [Fact]

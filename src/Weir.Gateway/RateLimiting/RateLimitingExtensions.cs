@@ -95,7 +95,7 @@ public static class RateLimitingExtensions
                 if (!lease.IsAcquired)
                 {
                     await RateLimitRejection.WriteAsync(
-                        context, lease, TokenBuckets.Period(tenant.RpmLimit), RateLimitRejection.RateLimited);
+                        context, lease, TokenBuckets.Period(tenant.RpmLimit), ErrorCode.RateLimited.Value);
                     return;
                 }
             }
@@ -127,7 +127,7 @@ public static class RateLimitingExtensions
             {
                 context.Response.Headers.RetryAfter = ServerOverloadedRetryAfterSeconds;
                 await OpenAiErrors.WriteAsync(
-                    context, StatusCodes.Status503ServiceUnavailable, "api_error", ServerOverloaded,
+                    context, StatusCodes.Status503ServiceUnavailable, "api_error", ErrorCode.ServerOverloaded,
                     "The server is handling too many requests. Retry after the number of seconds in the Retry-After header.");
                 return;
             }
@@ -135,9 +135,6 @@ public static class RateLimitingExtensions
             await next(context);
         });
     }
-
-    /// <summary>The error code and <c>weir.requests</c> outcome of the concurrency limit.</summary>
-    public const string ServerOverloaded = "server_overloaded";
 
     // A slot frees when any request in flight ends, so there is no real wait to announce: 1 s, the smallest value.
     private const string ServerOverloadedRetryAfterSeconds = "1";

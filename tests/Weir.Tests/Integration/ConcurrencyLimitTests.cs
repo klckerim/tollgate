@@ -41,7 +41,7 @@ public sealed class ConcurrencyLimitTests(PostgresFixture postgres)
         await firstClientGone.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
         // The first request's own row (499); the rejected one never gets one.
-        Assert.Equal(ChatCompletionHandler.ClientDisconnected, (await gateway.WaitForLogRowAsync()).ErrorCode);
+        Assert.Equal(ErrorCode.ClientDisconnected.Value, (await gateway.WaitForLogRowAsync()).ErrorCode);
     }
 
     [Fact]

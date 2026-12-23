@@ -62,7 +62,7 @@ public sealed class AdminKeyAuthenticationHandler(
     {
         Response.Headers[HeaderNames.WWWAuthenticate] = "Bearer";
         return OpenAiErrors.WriteAsync(
-            Context, StatusCodes.Status401Unauthorized, "authentication_error", "invalid_api_key",
+            Context, StatusCodes.Status401Unauthorized, "authentication_error", ErrorCode.InvalidApiKey,
             "Missing or invalid admin key. Send it as 'Authorization: Bearer <admin key>'.");
     }
 }

@@ -21,31 +21,6 @@ public static class AdminRequests
 
     public const string OutcomeError = "error";
 
-    /// <summary>
-    /// The error codes Weir itself writes to <c>request_log.error_code</c>: SPEC §5.1's codes, plus
-    /// <c>upstream_client_error</c> and the log-only <c>client_disconnected</c> (§5.6).
-    /// </summary>
-    public static readonly IReadOnlySet<string> ErrorCodes = new HashSet<string>(StringComparer.Ordinal)
-    {
-        "invalid_request",
-        "stream_not_supported",
-        "invalid_api_key",
-        "model_not_allowed",
-        "model_not_found",
-        "request_timeout",
-        "payload_too_large",
-        "rate_limited",
-        "budget_exceeded",
-        "internal_error",
-        "upstream_unavailable",
-        "upstream_invalid_response",
-        "upstream_circuit_open",
-        "server_overloaded",
-        "service_unavailable",
-        ChatCompletionHandler.UpstreamClientError,
-        "client_disconnected",
-    };
-
     public static RouteGroupBuilder MapAdminRequests(this RouteGroupBuilder admin)
     {
         admin.MapGet("/requests", ListAsync);
@@ -56,7 +31,7 @@ public static class AdminRequests
     {
         if (!AdminRequestQuery.TryParse(request.Query, out var query, out var error))
         {
-            return OpenAiErrors.Result(StatusCodes.Status400BadRequest, "invalid_request_error", "invalid_request", error);
+            return OpenAiErrors.Result(StatusCodes.Status400BadRequest, "invalid_request_error", ErrorCode.InvalidRequest, error);
         }
 
         var rows = db.RequestLog.AsNoTracking();
@@ -153,7 +128,7 @@ public sealed record AdminRequestQuery(Guid? TenantId, string? Outcome, string? 
         if (outcome is not null
             && outcome != AdminRequests.OutcomeOk
             && outcome != AdminRequests.OutcomeError
-            && !AdminRequests.ErrorCodes.Contains(outcome))
+            && !ErrorCode.TryParse(outcome, out _))
         {
             error = "'outcome' must be 'ok', 'error' or one of Weir's error codes.";
             return false;

@@ -73,13 +73,13 @@ public sealed partial class ApiKeyAuthenticationHandler(
         {
             // Fail closed: without the tenant nothing may go upstream unmetered.
             return OpenAiErrors.WriteAsync(
-                Context, StatusCodes.Status503ServiceUnavailable, "api_error", "service_unavailable",
+                Context, StatusCodes.Status503ServiceUnavailable, "api_error", ErrorCode.ServiceUnavailable,
                 "The service is temporarily unavailable. Please retry.");
         }
 
         Response.Headers[HeaderNames.WWWAuthenticate] = "Bearer";
         return OpenAiErrors.WriteAsync(
-            Context, StatusCodes.Status401Unauthorized, "authentication_error", "invalid_api_key",
+            Context, StatusCodes.Status401Unauthorized, "authentication_error", ErrorCode.InvalidApiKey,
             "Missing, invalid or inactive API key. Send it as 'Authorization: Bearer <key>'.");
     }
 

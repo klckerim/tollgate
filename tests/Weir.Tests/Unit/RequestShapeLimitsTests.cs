@@ -35,7 +35,7 @@ public sealed class RequestShapeLimitsTests
         Assert.True(ChatRequest.TryParse(atLimit, limits, out _, out _));
         Assert.False(ChatRequest.TryParse(overLimit, limits, out _, out var error));
         Assert.Equal(400, error.StatusCode);
-        Assert.Equal("invalid_request", error.Code);
+        Assert.Equal("invalid_request", error.Code.Value);
         Assert.Contains("more than 10 JSON values", error.Message, StringComparison.Ordinal);
     }
 
@@ -77,7 +77,7 @@ public sealed class RequestShapeLimitsTests
         _ = new TokenEstimator(512, 262_144).Estimate(request.Body);
         Assert.NotEmpty(ProviderForwarder.Serialize(request.Body));
         Assert.False(ChatRequest.TryParse(overLimit, DefaultLimits, out _, out var error));
-        Assert.Equal("invalid_request", error.Code);
+        Assert.Equal("invalid_request", error.Code.Value);
         Assert.Contains($"nested deeper than {depth} levels", error.Message, StringComparison.Ordinal);
     }
 
