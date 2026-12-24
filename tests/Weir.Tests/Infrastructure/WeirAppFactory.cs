@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Weir.Gateway.Data;
 using Weir.Gateway.Providers;
 
@@ -28,6 +29,8 @@ public sealed class WeirAppFactory(
     public const string UnreachableDatabase = "Host=127.0.0.1;Port=1;Database=none;Username=none;Password=none;Timeout=1";
 
     private static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(10);
+
+    private readonly HostStartupErrors _startupErrors = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -59,6 +62,7 @@ public sealed class WeirAppFactory(
         builder.ConfigureTestServices(services =>
         {
             services.AddSingleton<IStartupFilter, TestPeerAddressStartupFilter>();
+            services.AddSingleton<ILoggerProvider>(_startupErrors);
 
             if (timeProvider is not null)
             {
@@ -76,6 +80,12 @@ public sealed class WeirAppFactory(
             configureServices?.Invoke(services);
         });
     }
+
+    /// <summary>
+    /// Starts the gateway expecting startup to fail; returns the thrown exception and the host's logged startup errors
+    /// (see <see cref="HostStartupErrors"/> for why the thrown exception alone can hide the cause).
+    /// </summary>
+    public string StartupFailure() => _startupErrors.Describe(() => CreateClient());
 
     /// <summary>Creates a client once <c>/health/ready</c> reports healthy (migrations applied).</summary>
     public async Task<HttpClient> CreateReadyClientAsync(CancellationToken cancellationToken)

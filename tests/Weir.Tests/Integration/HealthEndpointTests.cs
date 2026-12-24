@@ -112,9 +112,9 @@ public sealed class HealthEndpointTests(PostgresFixture postgres)
             ["Weir:Aliases:fast:0:Model"] = "m",
         });
 
-        var exception = Assert.ThrowsAny<Exception>(() => app.CreateClient());
+        var failure = app.StartupFailure();
 
-        Assert.Contains("'nowhere' is not configured", exception.ToString(), StringComparison.Ordinal);
+        Assert.Contains("'nowhere' is not configured", failure, StringComparison.Ordinal);
     }
 
     [Fact]

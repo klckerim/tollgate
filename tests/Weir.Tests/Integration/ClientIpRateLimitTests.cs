@@ -123,9 +123,9 @@ public sealed class ClientIpRateLimitTests
         settings["Weir:ForwardedHeaders:Enabled"] = "true";
         using var app = new WeirAppFactory(WeirAppFactory.UnreachableDatabase, settings);
 
-        var exception = Assert.ThrowsAny<Exception>(() => app.CreateClient());
+        var failure = app.StartupFailure();
 
-        Assert.Contains("KnownNetworks must list the trusted proxies", exception.ToString(), StringComparison.Ordinal);
+        Assert.Contains("KnownNetworks must list the trusted proxies", failure, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -133,9 +133,9 @@ public sealed class ClientIpRateLimitTests
     {
         using var app = new WeirAppFactory(WeirAppFactory.UnreachableDatabase, ForwardingSettings("10.0.0.0/33"));
 
-        var exception = Assert.ThrowsAny<Exception>(() => app.CreateClient());
+        var failure = app.StartupFailure();
 
-        Assert.Contains("'10.0.0.0/33' is not a CIDR range", exception.ToString(), StringComparison.Ordinal);
+        Assert.Contains("'10.0.0.0/33' is not a CIDR range", failure, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -147,9 +147,9 @@ public sealed class ClientIpRateLimitTests
         settings["Weir:ForwardedHeaders:ForwardLimit"] = "2";
         using var app = new WeirAppFactory(WeirAppFactory.UnreachableDatabase, settings);
 
-        var exception = Assert.ThrowsAny<Exception>(() => app.CreateClient());
+        var failure = app.StartupFailure();
 
-        Assert.Contains("ForwardLimit must be 1 when KnownNetworks contains a /0 range", exception.ToString(), StringComparison.Ordinal);
+        Assert.Contains("ForwardLimit must be 1 when KnownNetworks contains a /0 range", failure, StringComparison.Ordinal);
     }
 
     [Fact]

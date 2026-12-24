@@ -114,9 +114,9 @@ public sealed class ConcurrencyLimitTests(PostgresFixture postgres)
         settings["Weir:ConcurrencyLimit:MaxRequests"] = maxRequests;
         using var app = new WeirAppFactory(WeirAppFactory.UnreachableDatabase, settings);
 
-        var exception = Assert.ThrowsAny<Exception>(() => app.CreateClient());
+        var failure = app.StartupFailure();
 
-        Assert.Contains("Weir:ConcurrencyLimit:MaxRequests must be positive", exception.ToString(), StringComparison.Ordinal);
+        Assert.Contains("Weir:ConcurrencyLimit:MaxRequests must be positive", failure, StringComparison.Ordinal);
     }
 
     private static Dictionary<string, string?> Settings(int maxRequests)
