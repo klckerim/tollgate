@@ -13,6 +13,7 @@ import {
 import { useAdminCall } from '../api/AdminSession';
 import { errorCodes } from '../api/errorCodes';
 import { usePolling } from '../hooks/usePolling';
+import { LiveIndicator } from './LiveIndicator';
 import { RequestsTable } from './RequestsTable';
 
 interface RequestsViewProps {
@@ -183,10 +184,7 @@ export function RequestsView({ dashboardUrl, pollIntervalMs = 2000 }: RequestsVi
         <h1 id="requests-title" className="view-title">
           Requests
         </h1>
-        <span className="live-indicator">
-          <span className="live-dot" aria-hidden="true" />
-          Live, every {pollIntervalMs / 1000} s
-        </span>
+        <LiveIndicator intervalMs={pollIntervalMs} />
       </div>
 
       {dashboardUrl === null && (

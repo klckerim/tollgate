@@ -4,6 +4,7 @@ import { useAdminCall } from '../api/AdminSession';
 import { budgetBar } from '../budget';
 import { formatInteger } from '../format';
 import { usePolling } from '../hooks/usePolling';
+import { LiveIndicator } from './LiveIndicator';
 
 interface TenantsViewProps {
   pollIntervalMs?: number;
@@ -62,10 +63,7 @@ export function TenantsView({ pollIntervalMs = 2000 }: TenantsViewProps) {
               {showInactive ? 'Hide inactive' : `Show inactive (${String(inactive.length)})`}
             </button>
           )}
-          <span className="live-indicator">
-            <span className="live-dot" aria-hidden="true" />
-            Live, every {pollIntervalMs / 1000} s
-          </span>
+          <LiveIndicator intervalMs={pollIntervalMs} />
         </div>
       </div>
 

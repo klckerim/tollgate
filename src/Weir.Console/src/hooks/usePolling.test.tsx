@@ -50,6 +50,32 @@ describe('usePolling (SPEC §14.2)', () => {
     expect(tick).toHaveBeenCalledTimes(4);
   });
 
+  it('A_tick_in_flight_when_the_tab_is_hidden_schedules_no_next_one', async () => {
+    let finish: () => void = () => undefined;
+    const tick = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    render(<Poller tick={tick} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(tick).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      setVisibility('hidden');
+    });
+    finish();
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(tick).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      setVisibility('visible');
+    });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(tick).toHaveBeenCalledTimes(2);
+  });
+
   it('Never_overlaps_a_slow_tick', async () => {
     let finish: () => void = () => undefined;
     const tick = vi.fn(

@@ -11,6 +11,7 @@ import {
 } from '../api/admin';
 import { useAdminCall } from '../api/AdminSession';
 import { usePolling } from '../hooks/usePolling';
+import { LiveIndicator } from './LiveIndicator';
 
 interface ChaosViewProps {
   chaosEnabled: boolean;
@@ -95,10 +96,7 @@ export function ChaosView({ chaosEnabled, pollIntervalMs = 2000 }: ChaosViewProp
         </div>
         {chaosEnabled && (
           <div className="view-actions">
-            <span className="live-indicator">
-              <span className="live-dot" aria-hidden="true" />
-              Live, every {pollIntervalMs / 1000} s
-            </span>
+            <LiveIndicator intervalMs={pollIntervalMs} />
           </div>
         )}
       </div>

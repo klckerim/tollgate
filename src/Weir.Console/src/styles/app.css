@@ -346,6 +346,11 @@ code {
   background: var(--color-ok-fg);
 }
 
+/* Hidden tab: polling has stopped, so the dot is neutral instead of green. */
+.live-indicator-paused .live-dot {
+  background: var(--color-text-muted);
+}
+
 .panel {
   display: grid;
   gap: var(--space-2);

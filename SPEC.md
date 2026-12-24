@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.36 · Owner: Kerim · Last updated: 2026-12-24
+Status: Draft v0.37 · Owner: Kerim · Last updated: 2026-12-24
 
 ---
 
@@ -505,7 +505,9 @@ Why: the local demo (`scripts/demo.sh`) showed that matching terminal output, tr
 - Backend: a new feature folder `Admin/` in the gateway, mapped under `/admin`. No separate backend project.
 - Node.js: the current Active LTS major (26), pinned in `.nvmrc`; CI uses the same file. `package-lock.json` is committed and installed with `npm ci`.
 - No UI component library, no router, no data-fetching library: plain CSS built on design tokens (§14.7), hash-based tabs, a small polling hook.
-- **Live view by polling**: the requests table, the tenant panel and the chaos panel refresh every 2 s while the browser tab is visible (Page Visibility API), and stop while it is hidden. No SSE or WebSocket.
+- **Live view by polling**: the requests table (with its tenant filter list), the tenant panel and the chaos panel refresh every 2 s while the browser tab is visible (Page Visibility API). No SSE or WebSocket.
+  - **Hidden tab = no calls.** While `document.visibilityState` is `hidden`, every poll stops: no timer stays armed, and a call already in flight schedules no next one. A view opened in a hidden tab makes no call until it is shown. On return, each poll refreshes at once and then continues every 2 s. Why: after deploy, a Console tab left open in the background would otherwise query the gateway, and wake its database (Neon, ADR-0005), every 2 s and use up the free plan's compute hours.
+  - The "Live, every 2 s" indicator says "Paused" (neutral dot) while the tab is hidden.
 
 ### 14.3 Admin authentication
 - `Weir:Admin:ApiKey`. Unset or empty → no admin route, scheme or policy exists and `/admin` and everything below it answer 404 (an anonymous catch-all; otherwise the fallback policy would answer 401 as for any unknown path). Set → at least 32 characters without surrounding whitespace, otherwise startup fails. The AppHost generates it once and keeps it in its secrets, like the database password and the mock control token.
