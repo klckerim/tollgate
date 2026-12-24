@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.35 · Owner: Kerim · Last updated: 2026-12-24
+Status: Draft v0.36 · Owner: Kerim · Last updated: 2026-12-24
 
 ---
 
@@ -505,7 +505,7 @@ Why: the local demo (`scripts/demo.sh`) showed that matching terminal output, tr
 - Backend: a new feature folder `Admin/` in the gateway, mapped under `/admin`. No separate backend project.
 - Node.js: the current Active LTS major (26), pinned in `.nvmrc`; CI uses the same file. `package-lock.json` is committed and installed with `npm ci`.
 - No UI component library, no router, no data-fetching library: plain CSS built on design tokens (§14.7), hash-based tabs, a small polling hook.
-- **Live view by polling**: the requests table and the tenant panel refresh every 2 s while the browser tab is visible (Page Visibility API), and stop while it is hidden. No SSE or WebSocket.
+- **Live view by polling**: the requests table, the tenant panel and the chaos panel refresh every 2 s while the browser tab is visible (Page Visibility API), and stop while it is hidden. No SSE or WebSocket.
 
 ### 14.3 Admin authentication
 - `Weir:Admin:ApiKey`. Unset or empty → no admin route, scheme or policy exists and `/admin` and everything below it answer 404 (an anonymous catch-all; otherwise the fallback policy would answer 401 as for any unknown path). Set → at least 32 characters without surrounding whitespace, otherwise startup fails. The AppHost generates it once and keeps it in its secrets, like the database password and the mock control token.
@@ -558,6 +558,9 @@ Chaos rules:
    - Latency is the log row's (measured in the gateway); without a row, the browser's round trip, labelled as such.
    - When chaos is available, a hint points to the Chaos tab: `mock` → `server_error`, then send with `local-fallback`.
 4. **Chaos**: current mode of `mock` and `mock-b`, buttons for the five modes, and a hint to send a `local-fallback` request from the Playground and watch the Requests table.
+   - One card per target from `GET /admin/chaos/mode` (`a` = `mock`, `b` = `mock-b`), polled so a mode changed by a script (seed, demo) shows up. Mode badge: `ok` green, any other mode amber (a fault switched on on purpose), `null` red "unreachable". Each mode has one line on what MockProvider does and how Weir reacts (§5.5); the current mode's button is pressed (`aria-pressed`).
+   - A click sends `POST` with `mode` and `target`, disables every mode button until it settles, then reads the state back with `GET` (the `POST` has no body). A failed switch (502) is explained inside that target's card; a 401 returns to the key screen.
+   - With `chaosEnabled` false the tab says chaos is off (no control targets, local AppHost only) and makes no call.
 
 Privacy in the browser: the Playground's prompt, completion and tenant key live only in React state — never in `localStorage`, `sessionStorage`, the URL or a log. Content is rendered as text, never as HTML (`dangerouslySetInnerHTML` is not used). A Content-Security-Policy for the built Console is decided at the deploy step; Vite's dev server injects inline scripts, so locally there is none.
 

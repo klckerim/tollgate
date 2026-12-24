@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AdminKeyRejectedError, fetchAdminInfo, isAbort, type AdminInfo } from '../api/admin';
 import { AdminSession, useAdminCall } from '../api/AdminSession';
 import { useHashTab, type Tab } from '../hooks/useHashTab';
+import { ChaosView } from './ChaosView';
 import { Header } from './Header';
 import { PlaygroundView } from './PlaygroundView';
 import { RequestsView } from './RequestsView';
@@ -62,23 +63,15 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
   );
 }
 
-const laterSteps: Record<Exclude<Tab, 'requests' | 'tenants' | 'playground'>, string> = {
-  chaos: 'Chaos: switch MockProvider’s mode. Not built yet.',
-};
-
 function TabPanel({ tab, info }: { tab: Tab; info: AdminInfo }) {
-  if (tab === 'requests') {
-    return <RequestsView dashboardUrl={info.dashboardUrl} />;
+  switch (tab) {
+    case 'requests':
+      return <RequestsView dashboardUrl={info.dashboardUrl} />;
+    case 'tenants':
+      return <TenantsView />;
+    case 'playground':
+      return <PlaygroundView dashboardUrl={info.dashboardUrl} chaosEnabled={info.chaosEnabled} />;
+    case 'chaos':
+      return <ChaosView chaosEnabled={info.chaosEnabled} />;
   }
-  if (tab === 'tenants') {
-    return <TenantsView />;
-  }
-  if (tab === 'playground') {
-    return <PlaygroundView dashboardUrl={info.dashboardUrl} chaosEnabled={info.chaosEnabled} />;
-  }
-  return (
-    <section className="panel">
-      <p className="muted">{laterSteps[tab]}</p>
-    </section>
-  );
 }
