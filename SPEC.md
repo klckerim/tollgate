@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.29 · Owner: Kerim · Last updated: 2026-12-24
+Status: Draft v0.30 · Owner: Kerim · Last updated: 2026-12-24
 
 ---
 
@@ -500,7 +500,7 @@ Why: the local demo (`scripts/demo.sh`) showed that matching terminal output, tr
 - Out of scope: tenant management from the UI (create / deactivate stays in the CLI, §5.2), charts and history (v1), authentication beyond one shared admin key, streaming.
 
 ### 14.2 Architecture
-- `src/Weir.Console`: React + Vite + TypeScript single-page app, run by the AppHost as a Vite app. Vite's dev-server proxy sends `/v1/*` and `/admin/*` to the gateway, so the browser talks to one origin (no CORS on the gateway).
+- `src/Weir.Console`: React + Vite + TypeScript single-page app, run by the AppHost as a Vite app on a fixed port, `http://localhost:5070` (next to the gateway's 5080 and MockProvider's 5090 / 5091). Vite's dev-server proxy sends `/v1/*` and `/admin/*` to the gateway (address from the AppHost as `WEIR_GATEWAY_URL`), so the browser talks to one origin (no CORS on the gateway). The proxy adds no `X-Forwarded-For`.
 - Backend: a new feature folder `Admin/` in the gateway, mapped under `/admin`. No separate backend project.
 - Node.js: the current Active LTS major (26), pinned in `.nvmrc`; CI uses the same file. `package-lock.json` is committed and installed with `npm ci`.
 - No UI component library, no router, no data-fetching library: plain CSS built on design tokens (§14.7), hash-based tabs, a small polling hook.
@@ -512,7 +512,7 @@ Why: the local demo (`scripts/demo.sh`) showed that matching terminal output, tr
 - The admin key is not a tenant key and a tenant key is not an admin key: the tenant handler only runs on `/v1/*`, the admin handler only on `/admin/*`.
 - `/admin/*` stays out of everything metered on `/v1`: no per-IP or per-tenant rate limit, no concurrency slot, no budget, no `request_log` row, not counted in `weir.requests`. ASP.NET Core's request span is still traced.
 - Unauthenticated or wrong key → 401 in the OpenAI error shape (`authentication_error` / `invalid_api_key`, §5.1), so the Console handles one error format.
-- In the browser the operator pastes the admin key once; the Console keeps it in `sessionStorage` (gone when the tab closes) and returns to the key screen on any 401.
+- In the browser the operator pastes the admin key once (surrounding whitespace trimmed); the Console checks it with `GET /admin/info` and keeps it in `sessionStorage` (gone when the tab closes) only after a 200, and returns to the key screen on any 401. A 404 there means `/admin` is off, and the key screen says so.
 
 ### 14.4 Admin endpoints
 JSON, camelCase. Read-only, except the chaos switch, which changes MockProvider's state and no gateway data. Nothing here reads, stores or returns prompt or completion content, or any key or key hash.

@@ -70,6 +70,15 @@ var gateway = builder.AddDotnetProject("gateway", "../Weir.Gateway/Weir.Gateway.
     .WithEnvironment(PassDashboardUrl)
     .WithHttpHealthCheck("/health/ready");
 
+// The Console (SPEC §14.2): Vite's dev server serves the SPA and forwards /v1 and /admin to the gateway, so the
+// browser sees one origin. Fixed port 5070 (next to the gateway's 5080 and MockProvider's 5090/5091; not Vite's default
+// 5173, which other local projects take) so the address is the same on every start. AddViteApp registers the endpoint
+// and passes the allocated target port as PORT, which vite.config.ts reads.
+builder.AddViteApp("console", "../Weir.Console")
+    .WithEndpoint("http", endpoint => endpoint.Port = 5070)
+    .WithEnvironment("WEIR_GATEWAY_URL", gateway.GetEndpoint("http"))
+    .WaitFor(gateway);
+
 // k6 only (load/README.md): every k6 request comes from one address, so the per-IP limiter would answer 429 long
 // before the measurement means anything. Opt-in per run (`LoadTest__IpPermitsPerMinute=100000`); unset, the
 // gateway keeps its configured limit.
