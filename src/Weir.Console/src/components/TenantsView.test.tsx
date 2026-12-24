@@ -1,4 +1,5 @@
 import { act, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TenantRow } from '../api/admin';
 import { FakeGateway, json } from '../test/fakeFetch';
@@ -41,6 +42,13 @@ function rowOf(name: string): HTMLElement {
   return row;
 }
 
+function tenantNames(): string[] {
+  return screen
+    .getAllByRole('row')
+    .slice(1)
+    .map((row) => row.querySelector('.tenant-name')?.textContent ?? '');
+}
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -79,10 +87,61 @@ describe('tenants panel (SPEC §14.6 screen 2)', () => {
     expect(meter.querySelector<HTMLElement>('.budget-used')?.style.width).toBe('6.17%');
     expect(meter.querySelector<HTMLElement>('.budget-reserved')?.style.width).toBe('0.9%');
 
+    await userEvent.click(screen.getByRole('button', { name: 'Show inactive (1)' }));
     const old = within(rowOf('old-app'));
     expect(old.getByText('inactive')).toHaveClass('badge-info');
     expect(old.getByText('none')).toBeInTheDocument();
     expect(rowOf('old-app')).toHaveClass('inactive');
+  });
+
+  it('Lists_active_tenants_first_and_hides_inactive_ones_until_asked', async () => {
+    const user = userEvent.setup();
+    // The gateway orders by name; active ones still come first, each group by name.
+    new FakeGateway()
+      .on('GET /admin/tenants', () =>
+        json(200, {
+          items: [
+            tenant({ id: 'a', name: 'alpha', isActive: false }),
+            tenant({ id: 'b', name: 'bravo' }),
+            tenant({ id: 'c', name: 'charlie', isActive: false }),
+            tenant({ id: 'd', name: 'delta' }),
+          ],
+        }),
+      )
+      .install();
+
+    renderWithSession(<TenantsView pollIntervalMs={noRepoll} />);
+
+    await screen.findByRole('table');
+    expect(tenantNames()).toEqual(['bravo', 'delta']);
+
+    await user.click(screen.getByRole('button', { name: 'Show inactive (2)' }));
+    expect(tenantNames()).toEqual(['bravo', 'delta', 'alpha', 'charlie']);
+
+    await user.click(screen.getByRole('button', { name: 'Hide inactive' }));
+    expect(tenantNames()).toEqual(['bravo', 'delta']);
+  });
+
+  it('Offers_no_toggle_when_every_tenant_is_active', async () => {
+    new FakeGateway().on('GET /admin/tenants', () => json(200, { items: [tenant()] })).install();
+
+    renderWithSession(<TenantsView pollIntervalMs={noRepoll} />);
+
+    await screen.findByRole('table');
+    expect(screen.queryByRole('button', { name: /inactive/ })).not.toBeInTheDocument();
+  });
+
+  it('Says_so_when_only_inactive_tenants_exist', async () => {
+    const user = userEvent.setup();
+    new FakeGateway().on('GET /admin/tenants', () => json(200, { items: [inactive] })).install();
+
+    renderWithSession(<TenantsView pollIntervalMs={noRepoll} />);
+
+    expect(await screen.findByText('No active tenants.')).toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Show inactive (1)' }));
+    expect(tenantNames()).toEqual(['old-app']);
   });
 
   it('Colors_a_nearly_used_budget_amber_and_a_used_up_one_red', async () => {

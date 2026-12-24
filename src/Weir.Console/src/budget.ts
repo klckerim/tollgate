@@ -24,7 +24,7 @@ export interface BudgetBar {
 }
 
 /**
- * Today's budget as a bar (SPEC §14.6 screen 2). Color meaning (§14.7): green while there is room, amber from
+ * Today's budget as a bar (SPEC §14.6 screen 2). A fill gauge, colored by the §14.7 exception for gauges: green while there is room, amber from
  * {@link nearlyUsedShare} of the limit on, red once nothing is left (`remainingTokens` 0: the next request is refused).
  * Reserved tokens count as taken, as they do for a new reservation.
  */

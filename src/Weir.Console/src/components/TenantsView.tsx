@@ -17,6 +17,7 @@ export function TenantsView({ pollIntervalMs = 2000 }: TenantsViewProps) {
   const call = useAdminCall();
   const [tenants, setTenants] = useState<TenantRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [showInactive, setShowInactive] = useState(false);
 
   usePolling(
     async (signal) => {
@@ -35,6 +36,10 @@ export function TenantsView({ pollIntervalMs = 2000 }: TenantsViewProps) {
   );
 
   const day = tenants?.[0]?.day;
+  // Active tenants first, each group in the gateway's order (by name); inactive ones only on request.
+  const active = tenants?.filter((tenant) => tenant.isActive) ?? [];
+  const inactive = tenants?.filter((tenant) => !tenant.isActive) ?? [];
+  const shown = showInactive ? [...active, ...inactive] : active;
 
   return (
     <section className="view" aria-labelledby="tenants-title">
@@ -45,10 +50,23 @@ export function TenantsView({ pollIntervalMs = 2000 }: TenantsViewProps) {
           </h1>
           {day !== undefined && <span className="muted small">Budget day {day} (UTC)</span>}
         </div>
-        <span className="live-indicator">
-          <span className="live-dot" aria-hidden="true" />
-          Live, every {pollIntervalMs / 1000} s
-        </span>
+        <div className="view-actions">
+          {inactive.length > 0 && (
+            <button
+              type="button"
+              className="button button-small"
+              onClick={() => {
+                setShowInactive((value) => !value);
+              }}
+            >
+              {showInactive ? 'Hide inactive' : `Show inactive (${String(inactive.length)})`}
+            </button>
+          )}
+          <span className="live-indicator">
+            <span className="live-dot" aria-hidden="true" />
+            Live, every {pollIntervalMs / 1000} s
+          </span>
+        </div>
       </div>
 
       {error !== null && (
@@ -67,8 +85,12 @@ export function TenantsView({ pollIntervalMs = 2000 }: TenantsViewProps) {
             <code>tenants create --name demo --daily-limit 200000 --rpm 60 --aliases mock</code>
           </p>
         </div>
+      ) : shown.length === 0 ? (
+        <div className="panel empty">
+          <p>No active tenants.</p>
+        </div>
       ) : (
-        <TenantsTable tenants={tenants} />
+        <TenantsTable tenants={shown} />
       )}
     </section>
   );
@@ -91,7 +113,10 @@ function TenantsTable({ tenants }: { tenants: TenantRow[] }) {
             <th scope="col" className="num">
               RPM
             </th>
-            <th scope="col">Aliases</th>
+            {/* Takes the table's spare width, so the budget and number columns stay at their content width. */}
+            <th scope="col" className="fill">
+              Aliases
+            </th>
           </tr>
         </thead>
         <tbody>
