@@ -44,4 +44,29 @@ describe('explainError', () => {
     });
     expect(explanation.detail).toContain('Try again in a minute.');
   });
+
+  describe('budget_exceeded', () => {
+    const refusal = { ...base, status: 429, error: { message: null, type: null, code: 'budget_exceeded' } };
+
+    it('Names_the_estimate_and_whats_left_when_both_are_known', () => {
+      expect(explainError({ ...refusal, estimatedTokens: 1530, remainingTokens: 120 }).detail).toBe(
+        'This request needed ≈1,530 tokens (Weir’s estimate: the prompt plus the 512-token answer cap), but only 120 tokens are left today, so it wasn’t sent to a provider. The budget resets at 00:00 UTC.',
+      );
+    });
+
+    it('Blames_in_flight_reservations_when_enough_is_left_now', () => {
+      expect(explainError({ ...refusal, estimatedTokens: 530, remainingTokens: 600 }).detail).toMatch(
+        /≈530 tokens .*\. 600 tokens are left now: requests in flight held the rest when it was refused\./,
+      );
+    });
+
+    it.each([
+      { estimatedTokens: null, remainingTokens: 120 },
+      { estimatedTokens: 530, remainingTokens: null },
+    ])('Stays_general_without_both_numbers %o', (numbers) => {
+      expect(explainError({ ...refusal, ...numbers }).detail).toMatch(
+        /^This request doesn’t fit in what is left of the tenant’s budget for today/,
+      );
+    });
+  });
 });

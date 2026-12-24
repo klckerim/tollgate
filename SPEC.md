@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.34 · Owner: Kerim · Last updated: 2026-12-24
+Status: Draft v0.35 · Owner: Kerim · Last updated: 2026-12-24
 
 ---
 
@@ -553,7 +553,8 @@ Chaos rules:
 3. **Playground**: paste a tenant key, pick an alias from `GET /v1/models` (called with that key, so it counts against the tenant's RPM like any client), type a prompt, send a non-streaming chat completion through `/v1/chat/completions`. Shown: the completion text, status, `x-weir-provider`, `x-weir-model`, `x-weir-attempts`, `x-weir-budget-remaining`, `x-weir-request-id`, and from the log row fetched with `/admin/requests?tenantId=…&traceId=<request id>`: tokens, cost, fallback, latency, error code. The row exists before the response returns (§5.6). **No new `/v1` response headers** for tokens or cost.
    - The tenant behind the pasted key is found by its display prefix: the key's first 8 characters against `keyPrefix` from `/admin/tenants` (the key itself never goes to `/admin`); if several tenants share the prefix, each is tried until one has the row. The Console checks the key's format (`wr_` + 32 characters) before calling `/v1/models`, and shows the matched tenant's name, RPM limit and remaining tokens next to the key.
    - The request is one user message with `max_completion_tokens: 512`, so a click reserves a small, predictable part of the budget. A few example prompts fill the prompt field.
-   - Errors are explained in words per error code (what happened, why, what to do: e.g. `Retry-After` as "try again in 12 s", the budget reset as "in 5 h 12 min"), with the gateway's `message` as a secondary line; the raw body is never shown. Refusals that have no log row (401, 429 `rate_limited`, 503 `server_overloaded`, §5.6) say so instead of looking one up.
+   - Errors are explained in words per error code (what happened, why, what to do: e.g. `Retry-After` as "try again in 12 s", the budget reset as "in 5 h 12 min"), with the gateway's `message` as a secondary line; the raw body is never shown. A `429 budget_exceeded` names the numbers when both are known: the request's reservation estimate (the log row's `estimatedTokens`, "≈N tokens, Weir's estimate") against the tenant's remaining tokens. The estimate is still never shown as a charge.
+   - After every send the Console reads `/admin/tenants` again, so the tenant summary next to the key shows what the request left. "Budget left today" is `x-weir-budget-remaining` on a 2xx; on an error (no such header, §5.1) it is the tenant's `remainingTokens` from that read, labelled as such. Refusals that have no log row (401, 429 `rate_limited`, 503 `server_overloaded`, §5.6) say so instead of looking one up.
    - Latency is the log row's (measured in the gateway); without a row, the browser's round trip, labelled as such.
    - When chaos is available, a hint points to the Chaos tab: `mock` → `server_error`, then send with `local-fallback`.
 4. **Chaos**: current mode of `mock` and `mock-b`, buttons for the five modes, and a hint to send a `local-fallback` request from the Playground and watch the Requests table.

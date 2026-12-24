@@ -45,10 +45,22 @@ type LogState =
   | { kind: 'none'; reason: string }
   | { kind: 'failed'; message: string };
 
+/** The tenant list read again right after the request, so budget figures match what the request left behind. */
+type TenantsAfter = { kind: 'loading' } | { kind: 'loaded'; items: TenantRow[] } | { kind: 'failed' };
+
 type RunState =
   | { kind: 'idle' }
   | { kind: 'sending' }
-  | { kind: 'done'; outcome: ChatOutcome; alias: string; browserMs: number; log: LogState }
+  | {
+      kind: 'done';
+      outcome: ChatOutcome;
+      alias: string;
+      /** The display prefix of the key the request was sent with (the field may have changed since). */
+      keyPrefix: string;
+      browserMs: number;
+      log: LogState;
+      tenantsAfter: TenantsAfter;
+    }
   | { kind: 'unreachable' };
 
 // Refusals Weir answers before metering: counted in metrics, never written to request_log (SPEC §5.6).
@@ -171,6 +183,25 @@ export function PlaygroundView({ dashboardUrl, chaosEnabled }: PlaygroundViewPro
     const browserMs = Math.round(performance.now() - started);
     const requestId = outcome.headers.requestId;
     const code = outcome.kind === 'error' ? outcome.error.code : null;
+    const done = { kind: 'done', outcome, alias: sentAlias, keyPrefix: tenantKeyPrefix(validKey) } as const;
+    const update = (change: (current: Extract<RunState, { kind: 'done' }>) => RunState) => {
+      setRun((current) => (current.kind === 'done' && current.outcome === outcome ? change(current) : current));
+    };
+
+    // Every request can change the tenant's budget (a charge, a release, other requests settling meanwhile): read the
+    // tenants again, for the summary next to the key and for the budget figures of an error, which carries no
+    // x-weir-budget-remaining (SPEC §5.1).
+    call((adminKey) => fetchTenants(adminKey, controller.signal)).then(
+      (items) => {
+        setTenants(items);
+        update((current) => ({ ...current, tenantsAfter: { kind: 'loaded', items } }));
+      },
+      (failure: unknown) => {
+        if (!isAbort(failure) && !(failure instanceof AdminKeyRejectedError)) {
+          update((current) => ({ ...current, tenantsAfter: { kind: 'failed' } }));
+        }
+      },
+    );
 
     if (requestId === null || tenantIds.length === 0 || (code !== null && unloggedCodes.has(code))) {
       const reason =
@@ -179,11 +210,11 @@ export function PlaygroundView({ dashboardUrl, chaosEnabled }: PlaygroundViewPro
           : requestId === null
             ? 'The response carried no request id.'
             : 'No tenant in /admin/tenants matches this key’s prefix.';
-      setRun({ kind: 'done', outcome, alias: sentAlias, browserMs, log: { kind: 'none', reason } });
+      setRun({ ...done, browserMs, log: { kind: 'none', reason }, tenantsAfter: { kind: 'loading' } });
       return;
     }
 
-    setRun({ kind: 'done', outcome, alias: sentAlias, browserMs, log: { kind: 'loading' } });
+    setRun({ ...done, browserMs, log: { kind: 'loading' }, tenantsAfter: { kind: 'loading' } });
     let log: LogState;
     try {
       // The row is written before the response returns (SPEC §5.6), so one lookup is enough.
@@ -195,7 +226,7 @@ export function PlaygroundView({ dashboardUrl, chaosEnabled }: PlaygroundViewPro
       }
       log = { kind: 'failed', message: failure instanceof Error ? failure.message : 'Loading the log row failed.' };
     }
-    setRun((current) => (current.kind === 'done' && current.outcome === outcome ? { ...current, log } : current));
+    update((current) => ({ ...current, log }));
   }
 
   function onPromptKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -425,6 +456,7 @@ function Result({
   }
 
   const { outcome } = run;
+  const budget = budgetAfter(run);
   return (
     <div className="playground-result">
       {outcome.kind === 'completion' ? (
@@ -449,6 +481,8 @@ function Result({
             retryAfterSeconds: outcome.headers.retryAfterSeconds,
             alias: run.alias,
             allowedAliases,
+            estimatedTokens: run.log.kind === 'found' ? run.log.row.estimatedTokens : null,
+            remainingTokens: budget.source === 'tenants' ? budget.remaining : null,
           })}
           status={outcome.status}
           code={outcome.error.code}
@@ -458,6 +492,7 @@ function Result({
       <BehindTheScenes
         outcome={outcome}
         headers={outcome.headers}
+        budget={budget}
         log={run.log}
         browserMs={run.browserMs}
         dashboardUrl={dashboardUrl}
@@ -465,6 +500,42 @@ function Result({
     </div>
   );
 }
+
+type BudgetFigure = { source: 'header' | 'tenants'; remaining: number } | { source: 'loading' } | { source: 'unknown' };
+
+/**
+ * What the tenant has left after the request: `x-weir-budget-remaining` on a 2xx (after settlement); otherwise the
+ * tenant's `remainingTokens` from /admin/tenants read right after the request. The tenant is the log row's, or the only
+ * one with the key's prefix.
+ */
+function budgetAfter(run: Extract<RunState, { kind: 'done' }>): BudgetFigure {
+  const fromHeader = run.outcome.headers.budgetRemaining;
+  if (fromHeader !== null) {
+    return { source: 'header', remaining: fromHeader };
+  }
+  const after = run.tenantsAfter;
+  if (after.kind !== 'loaded') {
+    return { source: after.kind === 'loading' ? 'loading' : 'unknown' };
+  }
+  const rowTenantId = run.log.kind === 'found' ? run.log.row.tenantId : null;
+  const matches =
+    rowTenantId !== null
+      ? after.items.filter((t) => t.id === rowTenantId)
+      : after.items.filter((t) => t.keyPrefix === run.keyPrefix);
+  const tenant = matches.length === 1 ? matches[0] : undefined;
+  if (tenant === undefined) {
+    return { source: matches.length > 1 && run.log.kind === 'loading' ? 'loading' : 'unknown' };
+  }
+  return { source: 'tenants', remaining: tenant.remainingTokens };
+}
+
+const budgetTitles: Record<BudgetFigure['source'], string> = {
+  header: 'From x-weir-budget-remaining, after the request was settled.',
+  tenants:
+    'From /admin/tenants, read right after the request: Weir sends x-weir-budget-remaining only with a successful answer.',
+  loading: 'Reading the tenant’s budget…',
+  unknown: 'Unknown: the tenant behind this key couldn’t be read from /admin/tenants.',
+};
 
 function ErrorPanel({
   explanation,
@@ -497,12 +568,14 @@ function ErrorPanel({
 function BehindTheScenes({
   outcome,
   headers,
+  budget,
   log,
   browserMs,
   dashboardUrl,
 }: {
   outcome: ChatOutcome;
   headers: WeirHeaders;
+  budget: BudgetFigure;
   log: LogState;
   browserMs: number;
   dashboardUrl: string | null;
@@ -561,14 +634,12 @@ function BehindTheScenes({
             'no'
           )}
         </Fact>
-        <Fact
-          label="Budget left today"
-          mono
-          title={
-            headers.budgetRemaining === null ? 'Sent only with a successful answer (x-weir-budget-remaining).' : ''
-          }
-        >
-          {headers.budgetRemaining === null ? '—' : `${formatInteger(headers.budgetRemaining)} tokens`}
+        <Fact label="Budget left today" mono title={budgetTitles[budget.source]}>
+          {'remaining' in budget
+            ? `${formatInteger(budget.remaining)} tokens`
+            : budget.source === 'loading'
+              ? '…'
+              : '—'}
         </Fact>
         <Fact label="Tokens billed" sub="in / out" mono title={tokens?.title ?? ''}>
           {tokens?.text ?? fromLog}

@@ -157,7 +157,8 @@ describe('playground (SPEC §14.6 screen 3, C10)', () => {
     const v1 = gateway.calls.filter((call) => call.path.startsWith('/v1/'));
     const admin = gateway.calls.filter((call) => call.path.startsWith('/admin/'));
     expect(v1.map((call) => call.headers.get('Authorization'))).toEqual([`Bearer ${tenantKey}`, `Bearer ${tenantKey}`]);
-    expect(admin.map((call) => call.path)).toEqual(['/admin/tenants', logPath]);
+    // The tenants once for the key, once more after the request (fresh budget), then the log row.
+    expect(admin.map((call) => call.path)).toEqual(['/admin/tenants', '/admin/tenants', logPath]);
     expect(admin.every((call) => call.headers.get('Authorization') === `Bearer ${testAdminKey}`)).toBe(true);
 
     const body = JSON.parse(gateway.callsTo('/v1/chat/completions')[0]?.body ?? 'null') as unknown;
@@ -329,6 +330,60 @@ describe('playground errors (SPEC §14.6: readable, no raw JSON)', () => {
       expect(screen.getByText(/no log row for this refusal/)).toBeInTheDocument();
       expect(gateway.callsTo(logPath)).toEqual([]);
     }
+  });
+
+  it('Refreshes_the_tenant_summary_after_every_send', async () => {
+    let remaining = 199880;
+    const gateway = gatewayWith(() => {
+      remaining = 199850;
+      return chatResponse({ 'x-weir-budget-remaining': '199850' });
+    }).on('GET /admin/tenants', () => json(200, { items: [tenant({ remainingTokens: remaining })] }));
+    renderWithSession(<PlaygroundView dashboardUrl={dashboardUrl} chaosEnabled />);
+
+    const user = await enterKeyAndPrompt();
+    expect(screen.getByText(/199,880 tokens left today/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(await screen.findByText(/199,850 tokens left today/)).toBeInTheDocument();
+    expect(fact('Budget left today')).toHaveTextContent('199,850 tokens');
+    expect(gateway.callsTo('/admin/tenants')).toHaveLength(2);
+  });
+
+  it('Explains_budget_exceeded_with_the_estimate_and_whats_left', async () => {
+    gatewayWith(() => errorResponse(429, 'budget_exceeded', 'Daily budget exceeded.', { 'Retry-After': '18720' }))
+      .on('GET /admin/tenants', () => json(200, { items: [tenant({ usedTokens: 199880, remainingTokens: 120 })] }))
+      .on(`GET ${logPath}`, () =>
+        json(200, {
+          items: [
+            logRow({
+              statusCode: 429,
+              errorCode: 'budget_exceeded',
+              promptTokens: null,
+              completionTokens: null,
+              estimatedTokens: 530,
+              costUsd: null,
+            }),
+          ],
+          nextBefore: null,
+        }),
+      );
+    renderWithSession(<PlaygroundView dashboardUrl={dashboardUrl} chaosEnabled />);
+
+    await send();
+
+    const panel = await screen.findByRole('alert');
+    expect(
+      await within(panel).findByText(
+        /This request needed ≈530 tokens \(Weir’s estimate: the prompt plus the 512-token answer cap\), but only 120 tokens are left today/,
+      ),
+    ).toBeInTheDocument();
+    expect(panel).toHaveTextContent(/resets at 00:00 UTC, in 5 h 12 min/);
+    // No x-weir-budget-remaining on a 429: the figure comes from /admin/tenants, read after the request.
+    expect(fact('Budget left today')).toHaveTextContent('120 tokens');
+    expect(fact('Budget left today')).toHaveAttribute('title', expect.stringMatching(/^From \/admin\/tenants/));
+    // The estimate is never shown as a charge.
+    expect(fact('Tokens billed')).toHaveTextContent('—');
   });
 
   it('Says_so_when_the_gateway_cannot_be_reached', async () => {

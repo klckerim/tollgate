@@ -1,7 +1,8 @@
 // The Playground explains a refused or failed request in words (SPEC §14.6 screen 3): what happened, why, and what to
 // do next. The gateway's own message is kept as a secondary line; the raw JSON body is never shown.
 
-import type { GatewayError } from './api/gateway';
+import { playgroundMaxCompletionTokens, type GatewayError } from './api/gateway';
+import { formatInteger } from './format';
 
 export type ErrorTone = 'warning' | 'error';
 
@@ -19,6 +20,10 @@ interface ErrorContext {
   alias: string;
   /** The tenant's allowed aliases from /v1/models, when known. */
   allowedAliases: readonly string[];
+  /** The request's reservation estimate, from its log row (`estimatedTokens`), when known. */
+  estimatedTokens?: number | null;
+  /** The tenant's remaining tokens, read from /admin/tenants right after the request, when known. */
+  remainingTokens?: number | null;
 }
 
 /** "42 s", "3 min", "5 h 12 min": how long until a `Retry-After` runs out. */
@@ -35,6 +40,22 @@ export function formatWait(seconds: number): string {
   return rest === 0 ? `${String(hours)} h` : `${String(hours)} h ${String(rest)} min`;
 }
 
+/**
+ * Why a `budget_exceeded` refusal happened, with numbers when both are known: the request's reservation estimate (from
+ * its log row) against what the tenant has left (SPEC §5.4). The estimate is never a charge.
+ */
+function budgetShortfall(estimatedTokens: number | null, remainingTokens: number | null): string {
+  if (estimatedTokens === null || remainingTokens === null) {
+    return 'This request doesn’t fit in what is left of the tenant’s budget for today, so it wasn’t sent to a provider.';
+  }
+  const needed = `This request needed ≈${formatInteger(estimatedTokens)} tokens (Weir’s estimate: the prompt plus the ${String(playgroundMaxCompletionTokens)}-token answer cap)`;
+  if (remainingTokens < estimatedTokens) {
+    return `${needed}, but only ${formatInteger(remainingTokens)} tokens are left today, so it wasn’t sent to a provider.`;
+  }
+  // Reservations of requests still in flight count against the budget too (§5.4); they may have been released since.
+  return `${needed}. ${formatInteger(remainingTokens)} tokens are left now: requests in flight held the rest when it was refused.`;
+}
+
 function retryIn(seconds: number | null, fallback: string): string {
   return seconds === null ? fallback : `Try again in ${formatWait(seconds)}.`;
 }
@@ -45,6 +66,8 @@ export function explainError({
   retryAfterSeconds,
   alias,
   allowedAliases,
+  estimatedTokens = null,
+  remainingTokens = null,
 }: ErrorContext): ErrorExplanation {
   const tone: ErrorTone = status >= 500 ? 'error' : 'warning';
   switch (error.code) {
@@ -79,7 +102,7 @@ export function explainError({
     case 'budget_exceeded':
       return {
         title: 'Daily token budget used up',
-        detail: `This request doesn’t fit in what is left of the tenant’s budget for today, so it wasn’t sent to a provider. The budget resets at 00:00 UTC${retryAfterSeconds === null ? '' : `, in ${formatWait(retryAfterSeconds)}`}.`,
+        detail: `${budgetShortfall(estimatedTokens, remainingTokens)} The budget resets at 00:00 UTC${retryAfterSeconds === null ? '' : `, in ${formatWait(retryAfterSeconds)}`}.`,
         tone,
       };
     case 'upstream_unavailable':
