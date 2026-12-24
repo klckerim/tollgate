@@ -8,8 +8,11 @@ gateway (`/admin/*` with the admin key, `/v1/*` from the Playground with a tenan
 ```sh
 dotnet run --project src/Weir.AppHost
 dotnet dnx --yes aspire.cli@17.0.2 -- secret get Parameters:admin-api-key \
-  --environment Production --apphost src/Weir.AppHost/Weir.AppHost.csproj
+  --environment Production --apphost src/Weir.AppHost/Weir.AppHost.csproj 2>/dev/null | tr -d '\n' | pbcopy
 ```
+
+`aspire secret get` writes the value to both stdout and stderr, so `2>/dev/null` keeps it off the screen; the key goes
+to the clipboard. Rotate it with `aspire secret delete Parameters:admin-api-key` (same options) and an AppHost restart.
 
 Paste the key on `http://localhost:5070`. It stays in the tab's `sessionStorage` and is gone when the tab closes.
 
@@ -64,13 +67,13 @@ so create a tenant for the Playground with both local aliases:
 
 ```sh
 PGPW="$(dotnet dnx --yes aspire.cli@17.0.2 -- secret get Parameters:postgres-password \
-  --environment Production --apphost src/Weir.AppHost/Weir.AppHost.csproj 2>&1 | tail -1)"
+  --environment Production --apphost src/Weir.AppHost/Weir.AppHost.csproj 2>/dev/null)"
 ConnectionStrings__weir="Host=localhost;Port=55432;Database=weir;Username=postgres;Password=$PGPW" \
   dotnet run -v q --project src/Weir.Gateway -- tenants create --name playground --daily-limit 200000 --rpm 60 \
   --aliases mock,local-fallback
 ```
 
-(`aspire secret get` writes the value to stderr, hence `2>&1 | tail -1`.) Paste the printed `wr_…` key on the
+Paste the printed `wr_…` key on the
 Playground tab. It lives in the page's state only: a reload forgets it.
 
 - **Served:** alias `mock`, any prompt.
