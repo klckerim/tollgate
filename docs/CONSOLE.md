@@ -57,6 +57,32 @@ How it works:
 
 Budgets reset at UTC midnight; run the script again on another day.
 
+## Playground
+
+Needs a tenant key. The seed script's keys can't be reused (it never prints them and the database keeps only a hash),
+so create a tenant for the Playground with both local aliases:
+
+```sh
+PGPW="$(dotnet dnx --yes aspire.cli@17.0.2 -- secret get Parameters:postgres-password \
+  --environment Production --apphost src/Weir.AppHost/Weir.AppHost.csproj 2>&1 | tail -1)"
+ConnectionStrings__weir="Host=localhost;Port=55432;Database=weir;Username=postgres;Password=$PGPW" \
+  dotnet run -v q --project src/Weir.Gateway -- tenants create --name playground --daily-limit 200000 --rpm 60 \
+  --aliases mock,local-fallback
+```
+
+(`aspire secret get` writes the value to stderr, hence `2>&1 | tail -1`.) Paste the printed `wr_…` key on the
+Playground tab. It lives in the page's state only: a reload forgets it.
+
+- **Served:** alias `mock`, any prompt.
+- **Fallback:** Chaos → `mock` to `server_error`, send with `local-fallback`: `mock-b` answers after 2 attempts.
+  Until the Chaos panel exists (step 10), switch it with
+  `curl -X POST localhost:5080/admin/chaos/mode -H "Authorization: Bearer $ADMIN_KEY" -d '{"mode":"server_error"}'`.
+- **502:** the same chaos setting, sent with `mock` (no second target). Set `mock` back to `ok` afterwards.
+- **429s:** a tenant with `--daily-limit 600 --rpm 3`. Checking the key calls `/v1/models`, which counts against the
+  RPM, so the third quick send is `rate_limited` (Retry-After about 20 s). Wait, then send again until the budget runs
+  out: each send reserves about 530 tokens and bills 30, so below ~530 left the answer is `budget_exceeded`.
+- Deactivate test tenants afterwards: `tenants deactivate --name <name>`.
+
 ## Colors
 
 Request outcome badges and budget bars use different rules (SPEC §14.7). A budget bar is a fill gauge: green below
