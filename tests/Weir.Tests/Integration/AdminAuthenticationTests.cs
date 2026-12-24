@@ -71,9 +71,10 @@ public sealed class AdminAuthenticationTests(PostgresFixture postgres)
         settings["Weir:Admin:MockControl:Targets:a:BaseUrl"] = "http://localhost:5090";
         using var app = new WeirAppFactory(WeirAppFactory.UnreachableDatabase, settings);
 
-        var exception = Assert.Throws<OptionsValidationException>(() => app.CreateClient());
+        var failure = app.StartupFailure();
 
-        Assert.Contains("Weir:Admin:MockControl:Targets:a needs both BaseUrl and Token", exception.Message, StringComparison.Ordinal);
+        Assert.Contains(nameof(OptionsValidationException), failure, StringComparison.Ordinal);
+        Assert.Contains("Weir:Admin:MockControl:Targets:a needs both BaseUrl and Token", failure, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -179,12 +180,13 @@ public sealed class AdminAuthenticationTests(PostgresFixture postgres)
     {
         using var app = new WeirAppFactory(WeirAppFactory.UnreachableDatabase, Settings(configured));
 
-        var exception = Assert.Throws<OptionsValidationException>(() => app.CreateClient());
+        var failure = app.StartupFailure();
 
-        Assert.Contains("Weir:Admin:ApiKey", exception.Message, StringComparison.Ordinal);
+        Assert.Contains(nameof(OptionsValidationException), failure, StringComparison.Ordinal);
+        Assert.Contains("Weir:Admin:ApiKey", failure, StringComparison.Ordinal);
         if (configured.Trim().Length > 0)
         {
-            Assert.DoesNotContain(configured.Trim(), exception.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain(configured.Trim(), failure, StringComparison.Ordinal);
         }
     }
 
