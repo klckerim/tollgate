@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type SubmitEvent } from 'react';
+import { useMemo, useState, type SubmitEvent } from 'react';
 import {
   AdminKeyRejectedError,
   fetchRequests,
@@ -30,7 +30,11 @@ interface RowList {
   key: string; // the query the rows belong to
   rows: RequestRow[];
   nextBefore: number | null;
+  capacity: number; // how many rows the operator has loaded: one page, plus one per "Load more"
 }
+
+/** The gateway's default page size (SPEC §14.4); the Console never sends `limit`. */
+export const pageSize = 50;
 
 const traceIdPattern = /^[0-9a-f]{32}$/;
 
@@ -41,10 +45,11 @@ function messageOf(failure: unknown): string {
 /**
  * A poll returns the newest page. Rows already loaded further down ("Load more") are kept, so polling never throws
  * away what the operator paged to. If more rows arrived than one page holds, the two no longer overlap: start over
- * from the fresh page rather than show a gap.
+ * from the fresh page rather than show a gap. The list holds at most as many rows as the operator loaded (`capacity`):
+ * rows pushed past it are dropped and stay reachable with "Load more", so a tab left open doesn't grow without bound.
  */
 export function mergeNewestPage(current: RowList | null, key: string, page: RequestPage): RowList {
-  const fresh = { key, rows: page.items, nextBefore: page.nextBefore };
+  const fresh = { key, rows: page.items, nextBefore: page.nextBefore, capacity: pageSize };
   const oldestInPage = page.items.at(-1)?.id;
   const newestKnown = current?.rows[0]?.id;
   if (current === null || oldestInPage === undefined || newestKnown === undefined) {
@@ -54,7 +59,13 @@ export function mergeNewestPage(current: RowList | null, key: string, page: Requ
     return fresh;
   }
   const older = current.rows.filter((row) => row.id < oldestInPage);
-  return { key, rows: [...page.items, ...older], nextBefore: older.length > 0 ? current.nextBefore : page.nextBefore };
+  const rows = [...page.items, ...older];
+  const capacity = Math.max(current.capacity, page.items.length);
+  if (rows.length > capacity) {
+    const kept = rows.slice(0, capacity);
+    return { key, rows: kept, nextBefore: kept.at(-1)?.id ?? null, capacity };
+  }
+  return { key, rows, nextBefore: older.length > 0 ? current.nextBefore : page.nextBefore, capacity };
 }
 
 export function RequestsView({ dashboardUrl, pollIntervalMs = 2000 }: RequestsViewProps) {
@@ -78,15 +89,19 @@ export function RequestsView({ dashboardUrl, pollIntervalMs = 2000 }: RequestsVi
   const key = requestsPath(query);
   const current = list?.key === key ? list : null;
 
-  useEffect(() => {
-    const controller = new AbortController();
-    call((adminKey) => fetchTenants(adminKey, controller.signal)).then(setTenants, () => {
-      // Without the list the tenant filter offers "All tenants" only; the table still works.
-    });
-    return () => {
-      controller.abort();
-    };
-  }, [call]);
+  // Polled like the rows, so a tenant created later (CLI, seed, e2e) shows up in the filter and one failed call
+  // doesn't leave the filter empty. On a failure the last list stays; without any, the filter offers "All tenants" only.
+  usePolling(
+    async (signal) => {
+      try {
+        setTenants(await call((adminKey) => fetchTenants(adminKey, signal)));
+      } catch {
+        // The table still works; the next tick tries again.
+      }
+    },
+    pollIntervalMs,
+    'tenants',
+  );
 
   usePolling(
     async (signal) => {
@@ -113,7 +128,9 @@ export function RequestsView({ dashboardUrl, pollIntervalMs = 2000 }: RequestsVi
     try {
       const page = await call((adminKey) => fetchRequests(adminKey, { ...query, before }));
       setList((previous) => {
-        if (previous?.key !== key) {
+        // A poll may have restarted or trimmed the list while this page loaded: the page then no longer continues
+        // it, and appending it would leave a gap. Drop it; "Load more" starts from the list's new cursor.
+        if (previous?.key !== key || previous.nextBefore !== before) {
           return previous;
         }
         const known = new Set(previous.rows.map((row) => row.id));
@@ -121,6 +138,7 @@ export function RequestsView({ dashboardUrl, pollIntervalMs = 2000 }: RequestsVi
           key,
           rows: [...previous.rows, ...page.items.filter((row) => !known.has(row.id))],
           nextBefore: page.nextBefore,
+          capacity: previous.capacity + pageSize,
         };
       });
       setError(null);

@@ -167,7 +167,8 @@ export function PlaygroundView({ dashboardUrl, chaosEnabled }: PlaygroundViewPro
     const controller = new AbortController();
     sendController.current = controller;
     const sentAlias = alias;
-    const tenantIds = candidates.map((t) => t.id);
+    const keyPrefix = tenantKeyPrefix(validKey);
+    const cachedIds = candidates.map((t) => t.id);
     setRun({ kind: 'sending' });
 
     const started = performance.now();
@@ -183,7 +184,7 @@ export function PlaygroundView({ dashboardUrl, chaosEnabled }: PlaygroundViewPro
     const browserMs = Math.round(performance.now() - started);
     const requestId = outcome.headers.requestId;
     const code = outcome.kind === 'error' ? outcome.error.code : null;
-    const done = { kind: 'done', outcome, alias: sentAlias, keyPrefix: tenantKeyPrefix(validKey) } as const;
+    const done = { kind: 'done', outcome, alias: sentAlias, keyPrefix } as const;
     const update = (change: (current: Extract<RunState, { kind: 'done' }>) => RunState) => {
       setRun((current) => (current.kind === 'done' && current.outcome === outcome ? change(current) : current));
     };
@@ -191,17 +192,30 @@ export function PlaygroundView({ dashboardUrl, chaosEnabled }: PlaygroundViewPro
     // Every request can change the tenant's budget (a charge, a release, other requests settling meanwhile): read the
     // tenants again, for the summary next to the key and for the budget figures of an error, which carries no
     // x-weir-budget-remaining (SPEC §5.1).
-    call((adminKey) => fetchTenants(adminKey, controller.signal)).then(
+    const tenantsAfter = call((adminKey) => fetchTenants(adminKey, controller.signal)).then(
       (items) => {
         setTenants(items);
         update((current) => ({ ...current, tenantsAfter: { kind: 'loaded', items } }));
+        return items;
       },
       (failure: unknown) => {
         if (!isAbort(failure) && !(failure instanceof AdminKeyRejectedError)) {
           update((current) => ({ ...current, tenantsAfter: { kind: 'failed' } }));
         }
+        return null;
       },
     );
+
+    // The tenants read when the key was entered may have failed or not have answered yet: then the lookup takes the
+    // tenants from the read that follows this send. With a match in hand it doesn't wait for that read.
+    let tenantIds = cachedIds;
+    if (tenantIds.length === 0 && requestId !== null) {
+      const items = await tenantsAfter;
+      if (controller.signal.aborted) {
+        return;
+      }
+      tenantIds = (items ?? []).filter((t) => t.keyPrefix === keyPrefix).map((t) => t.id);
+    }
 
     if (requestId === null || tenantIds.length === 0 || (code !== null && unloggedCodes.has(code))) {
       const reason =

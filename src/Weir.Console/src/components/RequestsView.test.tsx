@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { RequestRow, TenantRow } from '../api/admin';
 import { FakeGateway, json } from '../test/fakeFetch';
 import { renderWithSession } from '../test/renderWithSession';
-import { mergeNewestPage, RequestsView } from './RequestsView';
+import { mergeNewestPage, pageSize, RequestsView } from './RequestsView';
 
 const dashboardUrl = 'https://localhost:17000';
 const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -253,13 +253,59 @@ describe('requests table (C9)', () => {
     expect(screen.queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument();
     expect(fake.callsTo('/admin/requests?before=10')).toHaveLength(1);
   });
+
+  it('A_page_loaded_while_a_poll_restarted_the_list_is_dropped', async () => {
+    let newest = { items: [row({ id: 10, tenantName: 'first-page' })], nextBefore: 10 as number | null };
+    let finishOlder: (response: Response) => void = () => undefined;
+    const fake = new FakeGateway()
+      .on('GET /admin/requests', () => json(200, newest))
+      .on(
+        'GET /admin/requests?before=10',
+        () =>
+          new Promise<Response>((resolve) => {
+            finishOlder = resolve;
+          }),
+      )
+      .on('GET /admin/tenants', () => json(200, { items: [] }))
+      .install();
+    const user = userEvent.setup();
+    renderWithSession(<RequestsView dashboardUrl={dashboardUrl} pollIntervalMs={20} />);
+
+    await user.click(await screen.findByRole('button', { name: 'Load more' }));
+    await waitFor(() => {
+      expect(fake.callsTo('/admin/requests?before=10')).toHaveLength(1);
+    });
+    // More than a page of new rows arrives: the next poll starts the list over from them.
+    newest = { items: [row({ id: 90, tenantName: 'restarted' })], nextBefore: 90 };
+    expect(await screen.findByText('restarted')).toBeInTheDocument();
+    finishOlder(json(200, { items: [row({ id: 9, tenantName: 'stale-older' })], nextBefore: null }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Load more' })).toBeEnabled();
+    });
+    expect(screen.queryByText('stale-older')).not.toBeInTheDocument();
+  });
+
+  it('Retries_the_tenant_list_until_it_loads', async () => {
+    let tenantCalls = 0;
+    new FakeGateway()
+      .on('GET /admin/requests', () => json(200, { items: [row()], nextBefore: null }))
+      .on('GET /admin/tenants', () =>
+        ++tenantCalls === 1 ? json(500, {}) : json(200, { items: [tenant(tenantA, 'demo')] }),
+      )
+      .install();
+    renderWithSession(<RequestsView dashboardUrl={dashboardUrl} pollIntervalMs={20} />);
+
+    expect(await screen.findByRole('option', { name: 'demo' })).toBeInTheDocument();
+    expect(tenantCalls).toBeGreaterThanOrEqual(2);
+  });
 });
 
 describe('mergeNewestPage', () => {
   const key = '/admin/requests';
 
   it('Keeps_rows_loaded_further_down_and_their_cursor', () => {
-    const current = { key, rows: [row({ id: 5 }), row({ id: 4 }), row({ id: 3 })], nextBefore: 3 };
+    const current = { key, rows: [row({ id: 5 }), row({ id: 4 }), row({ id: 3 })], nextBefore: 3, capacity: pageSize };
 
     const merged = mergeNewestPage(current, key, { items: [row({ id: 6 }), row({ id: 5 })], nextBefore: 5 });
 
@@ -268,7 +314,7 @@ describe('mergeNewestPage', () => {
   });
 
   it('Starts_over_when_more_rows_arrived_than_one_page_holds', () => {
-    const current = { key, rows: [row({ id: 5 }), row({ id: 4 })], nextBefore: 4 };
+    const current = { key, rows: [row({ id: 5 }), row({ id: 4 })], nextBefore: 4, capacity: pageSize };
 
     const merged = mergeNewestPage(current, key, { items: [row({ id: 60 }), row({ id: 59 })], nextBefore: 59 });
 
@@ -277,8 +323,21 @@ describe('mergeNewestPage', () => {
   });
 
   it('An_empty_page_empties_the_list', () => {
-    const current = { key, rows: [row({ id: 5 })], nextBefore: null };
+    const current = { key, rows: [row({ id: 5 })], nextBefore: null, capacity: pageSize };
 
     expect(mergeNewestPage(current, key, { items: [], nextBefore: null }).rows).toEqual([]);
+  });
+
+  it('Keeps_no_more_rows_than_were_loaded_and_leaves_the_rest_to_load_more', () => {
+    const current = { key, rows: [row({ id: 5 }), row({ id: 4 }), row({ id: 3 })], nextBefore: null, capacity: 3 };
+
+    const merged = mergeNewestPage(current, key, {
+      items: [row({ id: 7 }), row({ id: 6 }), row({ id: 5 })],
+      nextBefore: 5,
+    });
+
+    expect(merged.rows.map((r) => r.id)).toEqual([7, 6, 5]);
+    expect(merged.nextBefore).toBe(5);
+    expect(merged.capacity).toBe(3);
   });
 });

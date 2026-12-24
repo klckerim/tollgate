@@ -350,6 +350,42 @@ describe('playground errors (SPEC §14.6: readable, no raw JSON)', () => {
     expect(gateway.callsTo('/admin/tenants')).toHaveLength(2);
   });
 
+  it('Finds_the_log_row_with_the_tenants_read_after_the_send_when_the_first_read_failed', async () => {
+    let tenantReads = 0;
+    gatewayWith(() => chatResponse()).on('GET /admin/tenants', () =>
+      ++tenantReads === 1 ? json(500, {}) : json(200, { items: [tenant()] }),
+    );
+    renderWithSession(<PlaygroundView dashboardUrl={dashboardUrl} chaosEnabled />);
+
+    await send();
+
+    expect(await screen.findByText('12 / 34')).toBeInTheDocument();
+    expect(fact('Cost')).toHaveTextContent('$0.000123');
+    expect(tenantReads).toBe(2);
+  });
+
+  it('Tries_each_tenant_that_shares_the_key_prefix_until_one_has_the_row', async () => {
+    const otherId = '22222222-2222-4222-8222-222222222222';
+    const gateway = gatewayWith(() => chatResponse())
+      .on('GET /admin/tenants', () =>
+        json(200, { items: [tenant({ id: otherId, name: 'first-match' }), tenant({ name: 'second-match' })] }),
+      )
+      .on(`GET /admin/requests?tenantId=${otherId}&traceId=${requestId}`, () =>
+        json(200, { items: [], nextBefore: null }),
+      );
+    renderWithSession(<PlaygroundView dashboardUrl={dashboardUrl} chaosEnabled />);
+
+    await enterKeyAndPrompt();
+    expect(screen.getByText('2 tenants share this key prefix.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(await screen.findByText('12 / 34')).toBeInTheDocument();
+    expect(gateway.calls.map((call) => call.path).filter((path) => path.startsWith('/admin/requests'))).toEqual([
+      `/admin/requests?tenantId=${otherId}&traceId=${requestId}`,
+      logPath,
+    ]);
+  });
+
   it('Explains_budget_exceeded_with_the_estimate_and_whats_left', async () => {
     gatewayWith(() => errorResponse(429, 'budget_exceeded', 'Daily budget exceeded.', { 'Retry-After': '18720' }))
       .on('GET /admin/tenants', () => json(200, { items: [tenant({ usedTokens: 199880, remainingTokens: 120 })] }))
