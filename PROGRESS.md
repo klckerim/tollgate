@@ -187,7 +187,7 @@ User's decisions: admin key pasted by the operator (`sessionStorage`); e2e smoke
 | 8 | Tenant panel | — | ✅ `fb88ab4`, touch-ups `11a738c`; approved by the user 2026-12-24 |
 | 9 | Playground | C10 | ✅ `d421086`, fixes `01f04a7`; approved by the user 2026-12-24 |
 | 10 | Chaos panel | — | ✅ `855c17f`; approved by the user 2026-12-24 (real AppHost) |
-| 11 | Playwright smoke, `verify.sh e2e`, `docs/CONSOLE.md` | C12 | ✅ (this commit) |
+| 11 | Playwright smoke, `verify.sh e2e`, `docs/CONSOLE.md` | C12 | ✅ `2c9540a` |
 
 **Final touch-up list** (user, 2026-12-24; collected now, done in one pass at the end of the milestone, not in the step that found it):
 - Requests table: row heights differ (the two-line provider / model cell makes rows taller, rows with "—" there are shorter). Give rows a fixed minimum height.
