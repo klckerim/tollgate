@@ -3,6 +3,7 @@ import { AdminKeyRejectedError, fetchAdminInfo, isAbort, type AdminInfo } from '
 import { AdminSession, useAdminCall } from '../api/AdminSession';
 import { useHashTab, type Tab } from '../hooks/useHashTab';
 import { Header } from './Header';
+import { PlaygroundView } from './PlaygroundView';
 import { RequestsView } from './RequestsView';
 import { TenantsView } from './TenantsView';
 
@@ -61,8 +62,7 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
   );
 }
 
-const laterSteps: Record<Exclude<Tab, 'requests' | 'tenants'>, string> = {
-  playground: 'Playground: send a chat completion with a tenant key. Not built yet.',
+const laterSteps: Record<Exclude<Tab, 'requests' | 'tenants' | 'playground'>, string> = {
   chaos: 'Chaos: switch MockProvider’s mode. Not built yet.',
 };
 
@@ -72,6 +72,9 @@ function TabPanel({ tab, info }: { tab: Tab; info: AdminInfo }) {
   }
   if (tab === 'tenants') {
     return <TenantsView />;
+  }
+  if (tab === 'playground') {
+    return <PlaygroundView dashboardUrl={info.dashboardUrl} chaosEnabled={info.chaosEnabled} />;
   }
   return (
     <section className="panel">

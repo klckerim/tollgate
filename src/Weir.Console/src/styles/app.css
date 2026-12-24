@@ -616,3 +616,160 @@ code {
   font-size: var(--text-xs);
   line-height: 20px;
 }
+
+/* Playground */
+.callout-info {
+  background: var(--color-info-bg);
+  color: var(--color-info-fg);
+}
+
+.playground {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+/* Side by side once both fit: the form at a reading width, the result takes the rest. */
+@media (min-width: 1100px) {
+  .playground {
+    grid-template-columns: minmax(360px, 440px) minmax(0, 1fr);
+  }
+}
+
+.playground-form {
+  gap: var(--space-5);
+}
+
+.field {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.textarea {
+  min-height: 112px;
+  font-family: var(--font-sans);
+  line-height: var(--line-normal);
+  resize: vertical;
+}
+
+.examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.chip {
+  padding: var(--space-1) var(--space-3);
+  border: var(--border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-link);
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.chip:hover {
+  border-color: var(--color-accent);
+  background: var(--color-accent-subtle);
+}
+
+.playground-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.key-tenant {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.playground-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+.panel-title {
+  font-size: var(--text-lg);
+  line-height: var(--line-tight);
+}
+
+.answer {
+  gap: var(--space-3);
+}
+
+/* The completion is text from the provider: rendered as text (never HTML), its line breaks kept. */
+.answer-text {
+  font-size: var(--text-lg);
+  line-height: var(--line-normal);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.error-panel {
+  gap: var(--space-3);
+  border-left-width: 4px;
+}
+
+.error-panel-warning {
+  border-left-color: var(--color-warning-fg);
+}
+
+.error-panel-error {
+  border-left-color: var(--color-error-fg);
+}
+
+.error-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.behind {
+  gap: var(--space-4);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: var(--space-4) var(--space-5);
+  margin: 0;
+}
+
+.fact {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.fact dd {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.fact-wide {
+  grid-column: 1 / -1;
+  padding-top: var(--space-3);
+  border-top: var(--border);
+}
+
+.request-id {
+  overflow-wrap: anywhere;
+}
+
+.trace-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: var(--space-2);
+}

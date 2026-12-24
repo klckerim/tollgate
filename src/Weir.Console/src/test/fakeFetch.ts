@@ -1,12 +1,14 @@
 import { vi } from 'vitest';
 
 // A hand-written stand-in for the gateway (SPEC §14.8: no mocking library). Each route answers with a scripted
-// response; every call is recorded with its method, path and headers so a test can check what the Console sent.
+// response; every call is recorded with its method, path, headers and body so a test can check what the Console sent.
 
 export interface RecordedCall {
   method: string;
   path: string;
   headers: Headers;
+  /** The request body as sent (string bodies only; the Console sends JSON text). */
+  body: string | null;
 }
 
 type Responder = (call: RecordedCall) => Response | Promise<Response>;
@@ -36,6 +38,7 @@ export class FakeGateway {
       method: (init?.method ?? 'GET').toUpperCase(),
       path: url,
       headers: new Headers(init?.headers),
+      body: typeof init?.body === 'string' ? init.body : null,
     };
     this.calls.push(call);
 
