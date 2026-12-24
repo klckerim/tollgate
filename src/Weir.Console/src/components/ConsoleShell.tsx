@@ -4,6 +4,7 @@ import { AdminSession, useAdminCall } from '../api/AdminSession';
 import { useHashTab, type Tab } from '../hooks/useHashTab';
 import { Header } from './Header';
 import { RequestsView } from './RequestsView';
+import { TenantsView } from './TenantsView';
 
 interface ConsoleShellProps {
   adminKey: string;
@@ -60,8 +61,7 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
   );
 }
 
-const laterSteps: Record<Exclude<Tab, 'requests'>, string> = {
-  tenants: 'Tenants: today’s budget per tenant. Not built yet.',
+const laterSteps: Record<Exclude<Tab, 'requests' | 'tenants'>, string> = {
   playground: 'Playground: send a chat completion with a tenant key. Not built yet.',
   chaos: 'Chaos: switch MockProvider’s mode. Not built yet.',
 };
@@ -69,6 +69,9 @@ const laterSteps: Record<Exclude<Tab, 'requests'>, string> = {
 function TabPanel({ tab, info }: { tab: Tab; info: AdminInfo }) {
   if (tab === 'requests') {
     return <RequestsView dashboardUrl={info.dashboardUrl} />;
+  }
+  if (tab === 'tenants') {
+    return <TenantsView />;
   }
   return (
     <section className="panel">
