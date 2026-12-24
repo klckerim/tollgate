@@ -202,7 +202,7 @@ Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `
 
 ## Next step
 - PR #7 merged by the user (`aaa6252`); `main` merged into `feat/console` (`d814106`, no content change).
-- **Console step 8** (SPEC §14.6 screen 2): Tenants panel — per tenant today's budget bar (used / reserved / limit) and numbers, RPM limit, allowed aliases, active / inactive; polled like the table. Reuse `useAdminCall` + `usePolling`; amber/red for a nearly / fully used budget follows the color meaning in §14.7.
+- **Console step 8 done** (`fb88ab4`): Tenants panel — table per tenant: name + key prefix, active / inactive badge, today's budget as a stacked bar (used solid, reserved striped, same color) with `used · reserved · limit` and a percent, remaining, RPM, alias chips; `Budget day … (UTC)` in the header; polled every 2 s; last list kept under an error callout; empty state points to the CLI. Colors in `budget.ts`: green < 80 % taken (used + reserved), amber ≥ 80 %, red at `remainingTokens` 0 (the user's earlier note; §14.7 would call a refusal amber). Checked in headless Chrome (fake `/admin` + Vite dev, scratch only): fits at 1440 and 1024 px. 12 new Vitest cases (51 total); mutations of the amber / red rules → red. **Next: the user reviews the Tenants screen, then step 9 (Playground, C10).**
 - Known test gaps from the step 5 review (accepted): the real handler's `AllowAutoRedirect = false` / `UseCookies = false` aren't exercised (stub replaces the primary handler); no client-abort test for the chaos call (the timeout-vs-abort filter is covered only on the timeout side).
 - Carried: admin key has a length rule only, no entropy rule; the AppHost generates it, and the production protection of `/admin` is decided at deploy (§14.1).
 
@@ -218,7 +218,7 @@ User's decisions: admin key pasted by the operator (`sessionStorage`); e2e smoke
 | 5 | Chaos proxy, `mockprovider-b`, `mock-b`, `local-fallback` | C8 | ✅ `378da99` |
 | 6 | `src/Weir.Console` scaffold, AppHost Vite app, verify.sh + CI Node, key screen | C11 | ✅ `1686ca1` |
 | 7 | Requests table (+ look from the step 6 review) | C9 | ✅ `918031c`, fixes `e36c5f2`; screens approved by the user 2026-12-24 |
-| 8 | Tenant panel | — | |
+| 8 | Tenant panel | — | ✅ `fb88ab4` (awaiting the user's screenshot review) |
 | 9 | Playground | C10 | |
 | 10 | Chaos panel | — | |
 | 11 | Playwright smoke, `verify.sh e2e`, `docs/CONSOLE.md` | C12 | |
