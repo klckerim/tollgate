@@ -78,13 +78,41 @@ Playground tab. It lives in the page's state only: a reload forgets it.
 
 - **Served:** alias `mock`, any prompt.
 - **Fallback:** Chaos → `mock` to `server_error`, send with `local-fallback`: `mock-b` answers after 2 attempts.
-  Until the Chaos panel exists (step 10), switch it with
-  `curl -X POST localhost:5080/admin/chaos/mode -H "Authorization: Bearer $ADMIN_KEY" -d '{"mode":"server_error"}'`.
 - **502:** the same chaos setting, sent with `mock` (no second target). Set `mock` back to `ok` afterwards.
 - **429s:** a tenant with `--daily-limit 600 --rpm 3`. Checking the key calls `/v1/models`, which counts against the
   RPM, so the third quick send is `rate_limited` (Retry-After about 20 s). Wait, then send again until the budget runs
   out: each send reserves about 530 tokens and bills 30, so below ~530 left the answer is `budget_exceeded`.
 - Deactivate test tenants afterwards: `tenants deactivate --name <name>`.
+
+## End-to-end smoke test (`scripts/verify.sh e2e`)
+
+One Playwright test (Chromium, headless) walks C12 through the real Console (SPEC §14.9): admin key → Playground
+request with `mock` → its row on Requests → Chaos: `mock` to `server_error` → Playground with `local-fallback` →
+`fallback`, 2 attempts, `mock-b`, on the result and on the row → Chaos: `mock` back to `ok`. Local only, not in CI.
+
+```sh
+# AppHost running in another terminal
+scripts/verify.sh e2e
+```
+
+- **What the script does.** Checks that the gateway (`/health/ready`) and the Console answer, installs Playwright's
+  headless Chromium once per Playwright version (`~/Library/Caches/ms-playwright`), reads the admin key and the database
+  password from the AppHost's secrets, creates a tenant `e2e-<UTC timestamp>` with the aliases `mock` and
+  `local-fallback` only (no real provider is reachable) and deactivates it on exit. The keys reach the test as
+  `WEIR_E2E_*` environment variables; nothing is printed.
+- **MockProviders.** Before and after the test (also when it fails) both are set to `ok` through `/admin/chaos/mode`.
+- **Circuit breaker.** Each run leaves one failure on `mock`. Before the test, a probe sends one `mock` request: if
+  `mock`'s breaker is open (left by a chaos session or a script), the gateway answers 503 `upstream_circuit_open` and the
+  test waits `Retry-After` (30 s) once before probing again. The probe also keeps the run's failure share on `mock` at
+  one in three, under the breaker's 0.5, so back-to-back runs don't open it.
+- **Failures.** Screenshot and `error-context.md` land in `src/Weir.Console/test-results/` (gitignored). A failed
+  `expect()` makes Playwright write an accessibility snapshot of the page, which includes the value of password fields
+  (the tenant key), and no option turns it off. The script therefore replaces both keys with `[REDACTED]` in every
+  artifact on every exit (Ctrl+C included) and deletes the folder if a key is still found or the search fails. The
+  test's console output goes through the same filter (a failed request or `fill()` can print its arguments). No trace,
+  video or HTML report is written: they record the typed keys. `CONSOLE_URL` / `GATEWAY_URL` must be localhost.
+- **Running it by hand** (`npm run test:e2e` in `src/Weir.Console`) needs the same `WEIR_E2E_ADMIN_KEY`,
+  `WEIR_E2E_TENANT_KEY` and `WEIR_E2E_TENANT_NAME`; without the script nothing redacts the artifacts.
 
 ## Colors
 
