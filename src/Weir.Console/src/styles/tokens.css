@@ -6,12 +6,21 @@
   --color-text: #1b1f24;
   --color-text-muted: #57606a; /* 6.4:1 on --color-surface, 6.0:1 on --color-bg */
   --color-border: #d0d7de;
-  --color-focus: #0969da;
+  --color-surface-sunken: #f0f2f5;
+
+  /* One accent, used for every interactive "this is the action / where you are": primary buttons, the active tab,
+     links, focus rings and the logo. Nothing else is navy. */
   --color-accent: #1f4f8a;
   --color-accent-hover: #173d6b;
+  --color-accent-subtle: #e8eef7;
   --color-on-accent: #ffffff;
+  --color-link: var(--color-accent);
+  --color-focus: var(--color-accent);
 
-  /* Semantic colors: text (fg) on its tint (bg), each pair ≥ 4.5:1 */
+  /* Color meaning: green = healthy / served, amber = needs attention, red = failed, neutral = information.
+     Text (fg) on its tint (bg), each pair ≥ 4.5:1 (WCAG AA). */
+  --color-info-fg: #424a53;
+  --color-info-bg: #eaeef2;
   --color-ok-fg: #116329;
   --color-ok-bg: #dafbe1;
   --color-warning-fg: #7a4a00;
@@ -27,7 +36,13 @@
   --space-5: 20px;
   --space-6: 24px;
   --space-8: 32px;
+  --space-10: 40px;
   --space-12: 48px;
+
+  /* Layout: header and content share one column */
+  --content-width: 1360px;
+  --gutter: var(--space-6);
+  --topbar-height: 56px;
 
   /* Type */
   --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;

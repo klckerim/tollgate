@@ -1,5 +1,6 @@
 import { useState, type SubmitEvent } from 'react';
 import { AdminDisabledError, AdminKeyRejectedError, fetchAdminInfo } from '../api/admin';
+import { Logo } from './Logo';
 
 interface KeyScreenProps {
   notice: string | null;
@@ -49,6 +50,9 @@ export function KeyScreen({ notice, onAccepted }: KeyScreenProps) {
         }}
         aria-labelledby="key-title"
       >
+        <span className="key-mark">
+          <Logo size={32} />
+        </span>
         <h1 id="key-title" className="key-title">
           Weir Console
         </h1>
@@ -67,6 +71,7 @@ export function KeyScreen({ notice, onAccepted }: KeyScreenProps) {
           id="admin-key"
           className="input mono"
           type="password"
+          placeholder="Paste the admin key"
           autoComplete="off"
           spellCheck={false}
           value={value}
@@ -84,9 +89,12 @@ export function KeyScreen({ notice, onAccepted }: KeyScreenProps) {
         <button className="button button-primary" type="submit" disabled={checking}>
           {checking ? 'Checking…' : 'Open Console'}
         </button>
-        <p className="hint">
-          Local AppHost: the key is in its secrets as <code className="mono">Parameters:admin-api-key</code>.
-        </p>
+        {/* Where the local AppHost keeps the key: a development hint, left out of a production build. */}
+        {import.meta.env.DEV && (
+          <p className="hint">
+            Local AppHost: the key is in its secrets as <code className="mono">Parameters:admin-api-key</code>.
+          </p>
+        )}
       </form>
     </main>
   );

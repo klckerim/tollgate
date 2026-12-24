@@ -1,9 +1,57 @@
 // Calls to the gateway's /admin endpoints (SPEC §14.4). Every call sends the admin key as a bearer token; a 401 means
-// the key is no longer accepted, and the caller returns to the key screen (SPEC §14.3).
+// the key is no longer accepted, and the Console returns to the key screen (SPEC §14.3, AdminSession).
 
 export interface AdminInfo {
   dashboardUrl: string | null;
   chaosEnabled: boolean;
+}
+
+/** A request_log row (SPEC §14.4: the field list is fixed). */
+export interface RequestRow {
+  id: number;
+  createdAt: string;
+  tenantId: string;
+  tenantName: string;
+  alias: string | null;
+  provider: string | null;
+  model: string | null;
+  statusCode: number;
+  errorCode: string | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  estimatedTokens: number | null;
+  usageEstimated: boolean;
+  costUsd: number | null;
+  latencyMs: number;
+  attempts: number;
+  fallbackUsed: boolean;
+  traceId: string | null;
+}
+
+export interface RequestPage {
+  items: RequestRow[];
+  nextBefore: number | null;
+}
+
+export interface RequestQuery {
+  tenantId?: string | undefined;
+  outcome?: string | undefined;
+  traceId?: string | undefined;
+  before?: number | undefined;
+}
+
+export interface TenantRow {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  isActive: boolean;
+  rpmLimit: number;
+  dailyTokenLimit: number;
+  allowedAliases: string[];
+  day: string;
+  usedTokens: number;
+  reservedTokens: number;
+  remainingTokens: number;
 }
 
 /** 401 from /admin: the key is wrong or no longer configured on the gateway. */
@@ -22,7 +70,7 @@ export class AdminDisabledError extends Error {
   }
 }
 
-/** Any other failure: network error, 5xx, or a body that isn't what the endpoint promises. */
+/** Any other failure: network error, 4xx/5xx, or a body that isn't what the endpoint promises. */
 export class AdminRequestError extends Error {
   constructor(
     message: string,
@@ -31,6 +79,10 @@ export class AdminRequestError extends Error {
     super(message);
     this.name = 'AdminRequestError';
   }
+}
+
+export function isAbort(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError';
 }
 
 async function adminGet(path: string, adminKey: string, signal?: AbortSignal): Promise<unknown> {
@@ -42,7 +94,7 @@ async function adminGet(path: string, adminKey: string, signal?: AbortSignal): P
       ...(signal ? { signal } : {}),
     });
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
+    if (isAbort(error)) {
       throw error;
     }
     throw new AdminRequestError('The gateway could not be reached.', null);
@@ -75,28 +127,62 @@ async function errorMessage(response: Response): Promise<string> {
   return `The gateway answered ${String(response.status)}.`;
 }
 
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function unexpected(path: string): AdminRequestError {
+  return new AdminRequestError(`The gateway sent an unexpected ${path} response.`, 200);
+}
+
 export async function fetchAdminInfo(adminKey: string, signal?: AbortSignal): Promise<AdminInfo> {
+  let body: unknown;
   try {
-    const body = await adminGet('/admin/info', adminKey, signal);
-    if (!isAdminInfo(body)) {
-      throw new AdminRequestError('The gateway sent an unexpected /admin/info response.', 200);
-    }
-    return body;
+    body = await adminGet('/admin/info', adminKey, signal);
   } catch (error) {
     if (error instanceof AdminRequestError && error.status === 404) {
       throw new AdminDisabledError();
     }
     throw error;
   }
+  if (
+    !isObject(body) ||
+    !(body['dashboardUrl'] === null || typeof body['dashboardUrl'] === 'string') ||
+    typeof body['chaosEnabled'] !== 'boolean'
+  ) {
+    throw unexpected('/admin/info');
+  }
+  return { dashboardUrl: body['dashboardUrl'], chaosEnabled: body['chaosEnabled'] };
 }
 
-function isAdminInfo(value: unknown): value is AdminInfo {
-  if (typeof value !== 'object' || value === null) {
-    return false;
+/** The query string in a fixed order, so the same filter always gives the same URL. */
+export function requestsPath(query: RequestQuery): string {
+  const params = new URLSearchParams();
+  if (query.tenantId !== undefined) params.set('tenantId', query.tenantId);
+  if (query.outcome !== undefined) params.set('outcome', query.outcome);
+  if (query.traceId !== undefined) params.set('traceId', query.traceId);
+  if (query.before !== undefined) params.set('before', String(query.before));
+  const search = params.toString();
+  return search.length > 0 ? `/admin/requests?${search}` : '/admin/requests';
+}
+
+export async function fetchRequests(adminKey: string, query: RequestQuery, signal?: AbortSignal): Promise<RequestPage> {
+  const body = await adminGet(requestsPath(query), adminKey, signal);
+  if (
+    !isObject(body) ||
+    !Array.isArray(body['items']) ||
+    !(body['nextBefore'] === null || typeof body['nextBefore'] === 'number')
+  ) {
+    throw unexpected('/admin/requests');
   }
-  const candidate = value as Record<string, unknown>;
-  return (
-    (candidate['dashboardUrl'] === null || typeof candidate['dashboardUrl'] === 'string') &&
-    typeof candidate['chaosEnabled'] === 'boolean'
-  );
+  // Our own gateway's fixed row shape (checked by its tests, C6): the list is trusted past this point.
+  return { items: body['items'] as RequestRow[], nextBefore: body['nextBefore'] };
+}
+
+export async function fetchTenants(adminKey: string, signal?: AbortSignal): Promise<TenantRow[]> {
+  const body = await adminGet('/admin/tenants', adminKey, signal);
+  if (!isObject(body) || !Array.isArray(body['items'])) {
+    throw unexpected('/admin/tenants');
+  }
+  return body['items'] as TenantRow[];
 }

@@ -77,6 +77,9 @@ var gateway = builder.AddDotnetProject("gateway", "../Weir.Gateway/Weir.Gateway.
 builder.AddViteApp("console", "../Weir.Console")
     .WithEndpoint("http", endpoint => endpoint.Port = 5070)
     .WithEnvironment("WEIR_GATEWAY_URL", gateway.GetEndpoint("http"))
+    // Aspire passes NODE_ENV=production because the AppHost runs as Production; under the dev server that turns off
+    // import.meta.env.DEV (the key screen's local-key hint) and React's development checks. This is a dev server.
+    .WithEnvironment("NODE_ENV", "development")
     .WaitFor(gateway);
 
 // k6 only (load/README.md): every k6 request comes from one address, so the per-IP limiter would answer 429 long

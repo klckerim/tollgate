@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.30 · Owner: Kerim · Last updated: 2026-12-24
+Status: Draft v0.31 · Owner: Kerim · Last updated: 2026-12-24
 
 ---
 
@@ -546,7 +546,8 @@ Chaos rules:
 - The chaos panel switches each instance separately (`target` a / b).
 
 ### 14.6 Screens
-1. **Requests** (home): one row per `request_log` row — time, tenant, alias, outcome (status + `error_code`), provider / model, attempts, fallback, tokens (prompt / completion, marked when estimated), cost, latency, request id (copy) and a link to its trace in the Aspire dashboard (`{dashboardUrl}/traces/detail/{traceId}`; no link without `dashboardUrl` or `traceId`). Filters: tenant, outcome. Search by request id, enabled only once a tenant is selected. "Load more" pages with `before`.
+1. **Requests** (home, opened right after the key is accepted): one row per `request_log` row — time, tenant, alias, outcome (status + `error_code`), provider / model, attempts, fallback, tokens (prompt / completion, marked when estimated), cost, latency, and in one "Request" cell the request id (copy) and a link to its trace in the Aspire dashboard (`{dashboardUrl}/traces/detail/{traceId}`; no link without `dashboardUrl` or `traceId`). Filters: tenant, outcome. Search by request id, enabled only once a tenant is selected; changing the tenant ends the search. "Load more" pages with `before`; polling refreshes the newest page and keeps the rows loaded below it (if more new rows arrived than one page holds, the list restarts from the newest page rather than show a gap). **When `/admin/info` returns `dashboardUrl: null`, a visible warning says so** ("Dashboard address not found", with the variable name and the `aspire-dashboard` resource to check), so a renamed dashboard resource after an Aspire upgrade is noticed instead of the links silently disappearing.
+   - The outcome filter's list of error codes is a copy of the gateway's `ErrorCode.All` in the Console; a .NET test fails when the two differ.
 2. **Tenants**: per tenant, today's budget as a bar (used / reserved / limit) and numbers, RPM limit, allowed aliases, active / inactive.
 3. **Playground**: paste a tenant key, pick an alias from `GET /v1/models` (called with that key, so it counts against the tenant's RPM like any client), type a prompt, send a non-streaming chat completion through `/v1/chat/completions`. Shown: the completion text, status, `x-weir-provider`, `x-weir-model`, `x-weir-attempts`, `x-weir-budget-remaining`, `x-weir-request-id`, and from the log row fetched with `/admin/requests?tenantId=…&traceId=<request id>`: tokens, cost, fallback, latency, error code. The row exists before the response returns (§5.6). **No new `/v1` response headers** for tokens or cost.
 4. **Chaos**: current mode of `mock` and `mock-b`, buttons for the five modes, and a hint to send a `local-fallback` request from the Playground and watch the Requests table.
@@ -555,6 +556,10 @@ Privacy in the browser: the Playground's prompt, completion and tenant key live 
 
 ### 14.7 Look
 Plain and readable, good enough for portfolio screenshots. Design tokens as CSS custom properties, used everywhere: a neutral palette plus three semantic colors (ok, fallback / warning, error), a 4 px spacing scale, a type scale (system UI font; monospace with tabular figures for numbers, ids and tokens), radii and one border color. Light theme; sufficient contrast (WCAG AA) for text and badges.
+- **Color meaning:** green = healthy / served, amber = needs attention (refused, client-side 4xx, fallback, missing dashboard), red = failed (5xx), neutral = information (e.g. "Chaos available"). **One accent color** (navy) for every interactive element: primary buttons, the active tab, links, focus rings, the logo.
+- **Layout:** the header's content and the page share one centered max-width column. Header: logo + "Weir Console" on the left, the hash tabs (Requests · Tenants · Playground · Chaos) next to it, status badges and "Sign out" on the right.
+- **Logo:** a single-color inline SVG mark — a wave spilling over a low dam's crest (a weir) — also used as the favicon.
+- **Key screen:** a password field with a placeholder; the hint where the local AppHost keeps the key (`Parameters:admin-api-key`) shows only in a development build (`import.meta.env.DEV`). The AppHost runs the Vite dev server with `NODE_ENV=development` (Aspire would pass `production`, because the AppHost runs as Production).
 
 ### 14.8 Tests and checks
 - **Backend**: integration tests (WebApplicationFactory + Testcontainers PostgreSQL; the MockProvider control call goes to a stub `HttpMessageHandler`), one or more per criterion below.
