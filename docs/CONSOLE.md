@@ -127,4 +127,5 @@ scripts/verify.sh e2e
 
 Request outcome badges and budget bars use different rules (SPEC §14.7). A budget bar is a fill gauge: green below
 80 %, amber from 80 %, red once nothing is left. A `429 budget_exceeded` badge on the Requests screen stays amber: an
-expected refusal, not a failure.
+expected refusal, not a failure. The amber bar fill is `--color-warning-fill` (brighter than the amber text color,
+3.4:1 on the bar's track); text stays in `--color-warning-fg`, which passes WCAG AA.

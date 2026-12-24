@@ -408,6 +408,11 @@ code {
   vertical-align: middle;
 }
 
+.table tbody td {
+  /* On a table cell, height is a minimum: every row is at least this tall, whatever its cells hold. */
+  height: var(--table-row-height);
+}
+
 .table th {
   background: var(--color-surface-sunken);
   color: var(--color-text-muted);
@@ -563,7 +568,7 @@ code {
 }
 
 .budget-warning {
-  --budget-color: var(--color-warning-fg);
+  --budget-color: var(--color-warning-fill);
 }
 
 .budget-error {

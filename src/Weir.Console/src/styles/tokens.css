@@ -25,6 +25,10 @@
   --color-ok-bg: #dafbe1;
   --color-warning-fg: #7a4a00;
   --color-warning-bg: #fff4d6;
+  /* Amber for fills (budget bar), brighter than --color-warning-fg, which reads brown as a fill. 3.4:1 on
+     --color-surface-sunken (the bar's track), enough for a graphical object (WCAG 1.4.11) but not for text: never
+     use it as a text color. */
+  --color-warning-fill: #b07800;
   --color-error-fg: #a40e26;
   --color-error-bg: #ffebe9;
 
@@ -43,6 +47,8 @@
   --content-width: 1360px;
   --gutter: var(--space-6);
   --topbar-height: 56px;
+  /* Requests table: fits the two-line provider / model cell, so rows with "—" there are as tall as the others. */
+  --table-row-height: 44px;
 
   /* Type */
   --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
