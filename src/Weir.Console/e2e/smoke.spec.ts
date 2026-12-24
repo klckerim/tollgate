@@ -34,6 +34,17 @@ async function setMode(page: Page, target: 'a' | 'b', mode: string): Promise<voi
  * `upstream_circuit_open` with Retry-After = BreakSeconds; after that wait, this probe is the half-open trial call and
  * closes the circuit. It also keeps the test's own share of failures on `mock` at one in three calls, below the
  * breaker's FailureRatio (0.5), so back-to-back runs don't open it.
+ *
+ * Depends on `Weir:CircuitBreaker` in the gateway's appsettings.json (FailureRatio 0.5, MinimumThroughput 5,
+ * SamplingSeconds 30, BreakSeconds 30) and on this test's timeout (60 s, hooks included). One run makes three calls to
+ * `mock` (this probe, the Playground `mock` request, the failing first attempt of `local-fallback`), and only the last
+ * one fails, so the breaker can open only at the very end of a run, never halfway. If those settings change:
+ * - FailureRatio at or below 1/3 (or MinimumThroughput at or below 3 with it): back-to-back runs open the breaker
+ *   again. Not red, but every next run waits BreakSeconds in this probe. Add a served `mock` call to lower the share.
+ * - BreakSeconds above ~55 s: the wait plus the test no longer fit the 60 s timeout and the run fails with a timeout.
+ *   Raise `timeout` in playwright.config.ts with it.
+ * - Retry-After no longer equal to BreakSeconds: the second probe still meets an open circuit and fails ("probe").
+ * Changing the test's own calls to `mock` changes the count above: recount the share.
  */
 async function ensureMockServes(page: Page): Promise<void> {
   const probe = () =>

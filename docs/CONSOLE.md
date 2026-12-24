@@ -105,6 +105,15 @@ scripts/verify.sh e2e
   `mock`'s breaker is open (left by a chaos session or a script), the gateway answers 503 `upstream_circuit_open` and the
   test waits `Retry-After` (30 s) once before probing again. The probe also keeps the run's failure share on `mock` at
   one in three, under the breaker's 0.5, so back-to-back runs don't open it.
+  - **This depends on the breaker settings** (`Weir:CircuitBreaker` in the gateway's `appsettings.json`: `FailureRatio`
+    0.5, `MinimumThroughput` 5, `SamplingSeconds` 30, `BreakSeconds` 30) and on the test's 60 s timeout, hooks
+    included. A run makes three `mock` calls (probe, Playground `mock`, the failing first attempt of `local-fallback`);
+    only the last fails, so the breaker can open only at the end of a run.
+  - `FailureRatio` at or below 1/3 (or `MinimumThroughput` at or below 3 with it): back-to-back runs open the breaker
+    again. Still green, but each next run waits `BreakSeconds` in the probe; add a served `mock` call to the test.
+  - `BreakSeconds` above ~55 s: the wait no longer fits the timeout and the run fails. Raise `timeout` in
+    `playwright.config.ts` with it.
+  - Adding or removing a `mock` call in the test changes the one-in-three share: recount it.
 - **Failures.** Screenshot and `error-context.md` land in `src/Weir.Console/test-results/` (gitignored). A failed
   `expect()` makes Playwright write an accessibility snapshot of the page, which includes the value of password fields
   (the tenant key), and no option turns it off. The script therefore replaces both keys with `[REDACTED]` in every
