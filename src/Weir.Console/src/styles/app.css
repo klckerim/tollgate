@@ -37,10 +37,6 @@ code {
   font-size: var(--text-xs);
 }
 
-.nowrap {
-  white-space: nowrap;
-}
-
 :focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
@@ -109,12 +105,6 @@ code {
   border-color: transparent;
   background: transparent;
   color: var(--color-link);
-}
-
-.button-tiny {
-  padding: 0 var(--space-2);
-  font-size: var(--text-xs);
-  line-height: 20px;
 }
 
 .input {
@@ -316,6 +306,9 @@ code {
 /* Page */
 .content {
   display: grid;
+  /* minmax(0, …): a grid track otherwise grows to its widest child, so a wide table would stretch the page instead of
+     scrolling inside .table-wrap. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-4);
   padding-top: var(--space-6);
   padding-bottom: var(--space-10);
@@ -323,6 +316,7 @@ code {
 
 .view {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-4);
 }
 
@@ -407,7 +401,7 @@ code {
 
 .table th,
 .table td {
-  padding: var(--space-2) var(--space-3);
+  padding: 6px var(--space-2);
   white-space: nowrap;
   border-bottom: var(--border);
   text-align: left;
@@ -440,35 +434,60 @@ code {
 
 .provider {
   display: grid;
+  /* Grid items may shrink below their content; keep room for a typical model id such as openai/gpt-oss-120b. */
+  min-width: 140px;
   line-height: var(--line-tight);
 }
 
-.estimated {
-  margin-left: var(--space-1);
+/* An approximate charge (≈, usage settled at Weir's estimate): amber like other "look closer" signals. */
+.table td.estimated {
   color: var(--color-warning-fg);
-  font-family: var(--font-sans);
-  font-size: var(--text-xs);
 }
 
 .truncate {
   display: inline-block;
-  max-width: 180px;
+  max-width: 160px;
   overflow: hidden;
   text-overflow: ellipsis;
   vertical-align: bottom;
   white-space: nowrap;
 }
 
+.truncate-tenant {
+  max-width: 120px;
+}
+
+.truncate-model {
+  max-width: 160px;
+}
+
 .request-cell {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: 2px;
 }
 
-.copy-id {
+.request-cell > .mono {
+  margin-right: var(--space-1);
+}
+
+/* 24 × 24 px: the WCAG 2.2 minimum target size; the name comes from aria-label. */
+.icon-button {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-link);
+  cursor: pointer;
+}
+
+.icon-button:hover {
+  background: var(--color-accent-subtle);
 }
 
 .load-more {

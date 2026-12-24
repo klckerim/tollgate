@@ -78,9 +78,10 @@ describe('requests table (C9)', () => {
       '1,234 / 56',
       '$0.000123',
       '850 ms',
-      '4bf92f35CopyTrace ↗',
+      '4bf92f35',
     ]);
-    expect(within(table).getByRole('link', { name: 'Trace ↗' })).toHaveAttribute(
+    expect(within(table).getByRole('button', { name: `Copy request id ${traceId}` })).toBeInTheDocument();
+    expect(within(table).getByRole('link', { name: `Open trace ${traceId} in the dashboard` })).toHaveAttribute(
       'href',
       `${dashboardUrl}/traces/detail/${traceId}`,
     );
@@ -89,7 +90,7 @@ describe('requests table (C9)', () => {
 
   it('Marks_estimated_usage_and_colors_outcomes_by_meaning', async () => {
     gateway([
-      row({ id: 3, usageEstimated: true }),
+      row({ id: 3, promptTokens: 400, completionTokens: 113, usageEstimated: true }),
       row({ id: 2, statusCode: 429, errorCode: 'budget_exceeded', provider: null, model: null, fallbackUsed: false }),
       row({ id: 1, statusCode: 502, errorCode: 'upstream_unavailable', fallbackUsed: false }),
     ]).install();
@@ -97,7 +98,10 @@ describe('requests table (C9)', () => {
     renderWithSession(<RequestsView dashboardUrl={dashboardUrl} pollIntervalMs={noRepoll} />);
 
     const table = await screen.findByRole('table');
-    expect(within(table).getByText('est.')).toBeInTheDocument();
+    expect(within(table).getByText('≈ 513')).toHaveAttribute(
+      'title',
+      expect.stringContaining("Weir's estimate") as string,
+    );
     expect(within(table).getByText('200').closest('.badge')).toHaveClass('badge-ok');
     expect(within(table).getByText('budget_exceeded').closest('.badge')).toHaveClass('badge-warning');
     expect(within(table).getByText('upstream_unavailable').closest('.badge')).toHaveClass('badge-error');
@@ -110,7 +114,7 @@ describe('requests table (C9)', () => {
 
     expect(await screen.findByRole('table')).toBeInTheDocument();
     expect(screen.getByRole('note')).toHaveTextContent('Dashboard address not found');
-    expect(screen.queryByRole('link', { name: 'Trace ↗' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Open trace/ })).not.toBeInTheDocument();
   });
 
   it('A_row_without_a_trace_id_has_no_trace_link', async () => {
@@ -119,7 +123,59 @@ describe('requests table (C9)', () => {
     renderWithSession(<RequestsView dashboardUrl={dashboardUrl} pollIntervalMs={noRepoll} />);
 
     expect(await screen.findByRole('table')).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: 'Trace ↗' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Open trace/ })).not.toBeInTheDocument();
+  });
+
+  it('Released_requests_show_no_billed_tokens_and_say_why_the_cost_is_empty', async () => {
+    // The screenshots' bug: a released 502 showed "≤ 513" and a 429 "≤ 501", as if those had been billed.
+    gateway([
+      row({
+        id: 2,
+        statusCode: 429,
+        errorCode: 'budget_exceeded',
+        provider: null,
+        model: null,
+        promptTokens: null,
+        completionTokens: null,
+        estimatedTokens: 501,
+        costUsd: null,
+        fallbackUsed: false,
+      }),
+      row({
+        id: 1,
+        statusCode: 502,
+        errorCode: 'upstream_unavailable',
+        promptTokens: null,
+        completionTokens: null,
+        estimatedTokens: 513,
+        costUsd: null,
+        fallbackUsed: false,
+      }),
+    ]).install();
+
+    renderWithSession(<RequestsView dashboardUrl={dashboardUrl} pollIntervalMs={noRepoll} />);
+
+    const table = await screen.findByRole('table');
+    expect(within(table).queryByText(/513|501/)).not.toBeInTheDocument();
+    const [, ...rows] = within(table).getAllByRole('row');
+    for (const tableRow of rows) {
+      const cells = tableRow.querySelectorAll('td');
+      expect(cells[7]).toHaveTextContent('—');
+      expect(cells[7]).toHaveAttribute('title', expect.stringContaining('Nothing was charged') as string);
+      expect(cells[8]).toHaveAttribute('title', 'Nothing was billed.');
+    }
+  });
+
+  it('Shows_the_full_tenant_name_and_timestamp_in_tooltips', async () => {
+    const longName = 'a-tenant-name-that-is-much-too-long-for-its-column';
+    gateway([row({ tenantName: longName })]).install();
+
+    renderWithSession(<RequestsView dashboardUrl={dashboardUrl} pollIntervalMs={noRepoll} />);
+
+    const table = await screen.findByRole('table');
+    expect(within(table).getByText(longName)).toHaveAttribute('title', longName);
+    const time = within(table).getAllByRole('row')[1]?.querySelector('td');
+    expect(time?.getAttribute('title')).toMatch(/2026/);
   });
 
   it('Changing_a_filter_changes_the_query', async () => {

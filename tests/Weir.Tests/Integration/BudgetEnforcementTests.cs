@@ -265,7 +265,10 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         Assert.Equal("budget_exceeded", row.ErrorCode);
         Assert.Equal("fast", row.Alias);
         Assert.Null(row.Provider);
-        Assert.Equal(gateway.Estimate(RequestBody), row.EstimatedTokens);
+        Assert.Equal(gateway.Estimate(RequestBody), row.EstimatedTokens); // the estimate is recorded, not billed
+        Assert.Null(row.PromptTokens);
+        Assert.Null(row.CompletionTokens);
+        Assert.False(row.UsageEstimated);
         Assert.Equal(0, row.Attempts);
     }
 
@@ -409,6 +412,11 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         var row = Assert.Single(await gateway.LogRowsAsync());
         Assert.Equal(502, row.StatusCode);
         Assert.Equal("upstream_unavailable", row.ErrorCode);
+        // Released, so nothing was billed: no tokens (SPEC §5.6), which the Console shows as "—".
+        Assert.Null(row.PromptTokens);
+        Assert.Null(row.CompletionTokens);
+        Assert.False(row.UsageEstimated);
+        Assert.Null(row.CostUsd);
     }
 
     [Fact]
