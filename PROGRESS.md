@@ -201,7 +201,7 @@ Next, in this order (decisions already made by the user):
 Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `main` (dispatch and schedule), so `audit` mode works on a runner.
 
 ## Next step
-- **PR #7** (`fix/mockprovider-startup-flaky` → `main`, CI green) waits for the user's merge; afterwards merge `main` into `feat/console` (its content is already there via `4f9947f`, so this should be trivial) and check CI.
+- PR #7 merged by the user (`aaa6252`); `main` merged into `feat/console` (`d814106`, no content change).
 - **Console step 8** (SPEC §14.6 screen 2): Tenants panel — per tenant today's budget bar (used / reserved / limit) and numbers, RPM limit, allowed aliases, active / inactive; polled like the table. Reuse `useAdminCall` + `usePolling`; amber/red for a nearly / fully used budget follows the color meaning in §14.7.
 - Known test gaps from the step 5 review (accepted): the real handler's `AllowAutoRedirect = false` / `UseCookies = false` aren't exercised (stub replaces the primary handler); no client-abort test for the chaos call (the timeout-vs-abort filter is covered only on the timeout side).
 - Carried: admin key has a length rule only, no entropy rule; the AppHost generates it, and the production protection of `/admin` is decided at deploy (§14.1).
@@ -217,11 +217,14 @@ User's decisions: admin key pasted by the operator (`sessionStorage`); e2e smoke
 | 4 | `GET /admin/tenants`, AppHost `DashboardUrl` | C7 | ✅ `15d6d0c` |
 | 5 | Chaos proxy, `mockprovider-b`, `mock-b`, `local-fallback` | C8 | ✅ `378da99` |
 | 6 | `src/Weir.Console` scaffold, AppHost Vite app, verify.sh + CI Node, key screen | C11 | ✅ `1686ca1` |
-| 7 | Requests table (+ look from the step 6 review) | C9 | ✅ `918031c` |
+| 7 | Requests table (+ look from the step 6 review) | C9 | ✅ `918031c`, fixes `e36c5f2`; screens approved by the user 2026-12-24 |
 | 8 | Tenant panel | — | |
 | 9 | Playground | C10 | |
 | 10 | Chaos panel | — | |
 | 11 | Playwright smoke, `verify.sh e2e`, `docs/CONSOLE.md` | C12 | |
+
+**Final touch-up list** (user, 2026-12-24; collected now, done in one pass at the end of the milestone, not in the step that found it):
+- Requests table: row heights differ (the two-line provider / model cell makes rows taller, rows with "—" there are shorter). Give rows a fixed minimum height.
 
 Step 4 risk resolved: the AppHost passes the dashboard URL reliably (environment callback, checked on two starts). It relies on Aspire's internal resource name `aspire-dashboard`; if a later Aspire renames it, `dashboardUrl` becomes null (trace links disappear, nothing fails): recheck on Aspire upgrades. `AddViteApp` (Aspire.Hosting.JavaScript 17.0.2) checked with Context7 in step 6.
 
