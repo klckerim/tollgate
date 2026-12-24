@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Weir.MockProvider;
 using Weir.Tests.Infrastructure;
@@ -226,9 +227,9 @@ public sealed class MockProviderTests
     {
         await using var mock = Start(controlToken: token);
 
-        var error = Assert.ThrowsAny<Exception>(() => mock.CreateClient());
+        var failure = mock.StartupFailure();
 
-        Assert.Contains("MockProvider:ControlToken", error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("MockProvider:ControlToken", failure, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -313,12 +314,19 @@ public sealed class MockProviderTests
     private sealed class MockProviderFactory(string controlToken, TimeProvider? clock, CompletionProbe? probe)
         : WebApplicationFactory<MockProviderOptions>
     {
+        private readonly HostStartupErrors _startupErrors = new();
+
+        /// <summary>Starts the app expecting startup to fail (see <see cref="HostStartupErrors"/>).</summary>
+        public string StartupFailure() => _startupErrors.Describe(() => CreateClient());
+
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseSetting("MockProvider:ControlToken", controlToken);
             builder.UseSetting("MockProvider:SlowSeconds", SlowSeconds);
             builder.ConfigureTestServices(services =>
             {
+                services.AddSingleton<ILoggerProvider>(_startupErrors);
+
                 if (clock is not null)
                 {
                     services.AddSingleton(clock);
