@@ -1,6 +1,9 @@
 # Progress
 
 ## Last session
+2026-12-24 (6) — **Console step 6 done** (`1686ca1`, C11): `src/Weir.Console` (React 19.3 + Vite 8.4 + TypeScript 6.0.3 — typescript-eslint 8.77's peer range caps TS at < 6.1; exact versions, `package-lock.json` committed; no `@types/node`, `vite.config.ts` declares its two env vars). Key screen: key trimmed, checked with `GET /admin/info`, kept in `sessionStorage` only after a 200; any 401 clears it and shows the screen again with a notice; 404 → "admin endpoints are off". Shell shows chaos / dashboard badges and sign-out (panels come in steps 7–10). Design tokens (`styles/tokens.css`, contrast checked: every text/badge pair ≥ 5.9:1). ESLint: typescript-eslint strict-type-checked + react-hooks + a ban on `dangerouslySetInnerHTML`. AppHost: `AddViteApp("console")` on fixed **5070** (5173 was held by another local project), `WEIR_GATEWAY_URL` = gateway endpoint; Aspire adds a `console-installer` (`npm install`) that runs first. `verify.sh`: Node major from `.nvmrc` (26), `npm ci` when `node_modules` is missing/stale, Prettier/ESLint/tsc/Vite build in `fast`, `npm audit` (prod any, dev high+) + Vitest in `full`, `npm audit` in `audit`; CI + scheduled audit use `setup-node` from `.nvmrc`. SPEC v0.30 (§14.2 port/proxy, §14.3 key checked before kept). Checked live: through the proxy `/admin/info` 200 / 401, chaos GET both targets; headless Chrome over CDP: key screen, wrong key (not stored), real key → connected, stale key → back to the key screen with the notice, `localStorage` empty. 9 Vitest cases; two mutation checks (no `clearAdminKey` on 401 → 1 red; 401 not recognised → 2 red); `verify.sh fast` fails on a Prettier violation and on a Node major mismatch. `verify.sh full` green: 755/755 .NET + 9/9 Vitest.
+- User (2026-12-24): SPEC v0.29's chaos `POST` → 204 is approved.
+
 2026-12-24 (5) — **Console step 5 done** (C8): `Admin/AdminChaos.cs` (`GET`/`POST /admin/chaos/mode`; own named client `admin-mock-control`: no redirects, no cookies, no proxy, no HttpClient log lines, 4 KiB response cap; timeout on the app's `TimeProvider`; body parsed with `Utf8JsonReader` against the known names only, 1 KiB cap; POST → 204, MockProvider failure → 502 without its body; GET → `mode: null` for a target that doesn't answer properly). Startup validation of `Weir:Admin:MockControl` (names `a`/`b`, half-configured → fails, https unless loopback, token ≥ 16 printable ASCII, timeout 1–60): replaces step 2's "half-configured target is ignored" (that test now asserts the startup failure). AppHost: `mockprovider-b` on 5091 with its own `mock-b-control-token`, both chaos targets passed to the gateway; Development `mock-b` provider + `local-fallback` alias. SPEC v0.29 §14.4 (204, body rules, GET nulls, validation). Live on the AppHost: chaos a/b switched separately; `local-fallback` with `mock` in `server_error` → 200 from `mock-b`, `x-weir-attempts: 2`, log row `fallback_used = t`. 51 integration + unit/config tests; a real bug found by a test (unpaired surrogate → 500, fixed); two mutation checks (target always `a` → 3 red; timeout removed → red). code-reviewer + security-reviewer: no blockers; applied `UseProxy = false`, printable-ASCII token rule, response-cap / chunked-413 / GET-timeout tests. `verify.sh full` green, 755/755.
 - User (2026-12-24): SPEC v0.28's `{ items }` shape for `/admin/tenants` is approved.
 
@@ -192,7 +195,7 @@ Next, in this order (decisions already made by the user):
 Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `main` (dispatch and schedule), so `audit` mode works on a runner.
 
 ## Next step
-- **Console step 6** (SPEC §14.2, §14.8, C11): `src/Weir.Console` scaffold, AppHost Vite app (`AddViteApp`, check with Context7), `verify.sh` + CI Node, key screen.
+- **Console step 7** (SPEC §14.6 screen 1, C9): requests table with polling (2 s, Page Visibility), tenant / outcome filters, request-id search gated on a tenant, "Load more" with `before`, trace links; hash-based tabs. A shared admin fetch path so every `/admin` 401 lands in `App`'s `keyRejected` (today only `ConsoleShell`'s `/admin/info` call does).
 - **Step 7 requirement (user, 2026-12-24):** when `/admin/info` returns `dashboardUrl: null`, the Console must not hide the trace links silently: show a visible warning ("Dashboard adresi bulunamadı" / "Dashboard address not found"). That way a renamed `aspire-dashboard` resource after an Aspire upgrade is noticed. Needs a Vitest case; SPEC §14.6 currently says "no link without `dashboardUrl`": add the warning there in step 7.
 - Known test gaps from the step 5 review (accepted): the real handler's `AllowAutoRedirect = false` / `UseCookies = false` aren't exercised (stub replaces the primary handler); no client-abort test for the chaos call (the timeout-vs-abort filter is covered only on the timeout side).
 - Carried: admin key has a length rule only, no entropy rule; the AppHost generates it, and the production protection of `/admin` is decided at deploy (§14.1).
@@ -206,8 +209,8 @@ User's decisions: admin key pasted by the operator (`sessionStorage`); e2e smoke
 | 2 | `Admin/`: options, `AdminKey` scheme, `/admin/info`, AppHost admin key | C1–C3 | ✅ `7a76062` |
 | 3 | `request_log(trace_id)` index + `GET /admin/requests` | C4–C6 | ✅ `21be6f6` |
 | 4 | `GET /admin/tenants`, AppHost `DashboardUrl` | C7 | ✅ `15d6d0c` |
-| 5 | Chaos proxy, `mockprovider-b`, `mock-b`, `local-fallback` | C8 | ✅ |
-| 6 | `src/Weir.Console` scaffold, AppHost Vite app, verify.sh + CI Node, key screen | C11 | |
+| 5 | Chaos proxy, `mockprovider-b`, `mock-b`, `local-fallback` | C8 | ✅ `378da99` |
+| 6 | `src/Weir.Console` scaffold, AppHost Vite app, verify.sh + CI Node, key screen | C11 | ✅ `1686ca1` |
 | 7 | Requests table | C9 | |
 | 8 | Tenant panel | — | |
 | 9 | Playground | C10 | |
