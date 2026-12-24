@@ -32,7 +32,7 @@ public sealed partial class ApiKeyAuthenticationHandler(
             return AuthenticateResult.NoResult();
         }
 
-        if (!TryGetBearerToken(Request.Headers.Authorization.ToString(), out var key))
+        if (!BearerToken.TryGet(Request.Headers.Authorization.ToString(), out var key))
         {
             return AuthenticateResult.NoResult();
         }
@@ -73,27 +73,14 @@ public sealed partial class ApiKeyAuthenticationHandler(
         {
             // Fail closed: without the tenant nothing may go upstream unmetered.
             return OpenAiErrors.WriteAsync(
-                Context, StatusCodes.Status503ServiceUnavailable, "api_error", "service_unavailable",
+                Context, StatusCodes.Status503ServiceUnavailable, "api_error", ErrorCode.ServiceUnavailable,
                 "The service is temporarily unavailable. Please retry.");
         }
 
         Response.Headers[HeaderNames.WWWAuthenticate] = "Bearer";
         return OpenAiErrors.WriteAsync(
-            Context, StatusCodes.Status401Unauthorized, "authentication_error", "invalid_api_key",
+            Context, StatusCodes.Status401Unauthorized, "authentication_error", ErrorCode.InvalidApiKey,
             "Missing, invalid or inactive API key. Send it as 'Authorization: Bearer <key>'.");
-    }
-
-    private static bool TryGetBearerToken(string header, out string token)
-    {
-        const string Prefix = "Bearer ";
-        if (header.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
-        {
-            token = header[Prefix.Length..].Trim();
-            return token.Length > 0;
-        }
-
-        token = string.Empty;
-        return false;
     }
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Tenant lookup failed: database unavailable")]

@@ -23,6 +23,14 @@ public sealed class ShippedConfigurationTests
     }
 
     [Fact]
+    public void Shipped_configuration_leaves_admin_off()
+    {
+        // SPEC §14.1: in production /admin doesn't exist unless the operator sets the key.
+        Assert.True(string.IsNullOrEmpty(Configuration["Weir:Admin:ApiKey"]));
+        Assert.Empty(Configuration.GetSection("Weir:Admin:MockControl:Targets").GetChildren());
+    }
+
+    [Fact]
     public void Every_shipped_alias_target_has_a_price()
     {
         var unpriced = Shipped.Aliases.Values.SelectMany(targets => targets)
@@ -83,7 +91,24 @@ public sealed class ShippedConfigurationTests
         Assert.Equal("Warning", Configuration[$"Logging:LogLevel:{category}"]);
     }
 
-    private static IConfigurationRoot LoadConfiguration()
+    [Fact]
+    public void Development_local_fallback_goes_from_mock_to_mock_b_and_passes_startup_validation()
+    {
+        // SPEC §14.5: a fallback that never calls a real provider. Development only: production ships neither.
+        var development = LoadConfiguration(development: true).GetSection(GatewayOptions.SectionName).Get<GatewayOptions>();
+
+        Assert.NotNull(development);
+        var result = new GatewayOptionsValidator().Validate(null, development);
+        Assert.True(result.Succeeded, result.FailureMessage);
+        Assert.Equal(
+            [("mock", "mock-model"), ("mock-b", "mock-model")],
+            development.Aliases["local-fallback"].Select(target => (target.Provider, target.Model)));
+        Assert.True(new Uri(development.Providers["mock-b"].BaseUrl).IsLoopback);
+        Assert.False(Shipped.Aliases.ContainsKey("local-fallback"));
+        Assert.False(Shipped.Providers.ContainsKey("mock-b"));
+    }
+
+    private static IConfigurationRoot LoadConfiguration(bool development = false)
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Weir.slnx")))
@@ -92,8 +117,13 @@ public sealed class ShippedConfigurationTests
         }
 
         Assert.NotNull(directory);
-        return new ConfigurationBuilder()
-            .AddJsonFile(Path.Combine(directory.FullName, "src", "Weir.Gateway", "appsettings.json"), optional: false)
-            .Build();
+        var gateway = Path.Combine(directory.FullName, "src", "Weir.Gateway");
+        var builder = new ConfigurationBuilder().AddJsonFile(Path.Combine(gateway, "appsettings.json"), optional: false);
+        if (development)
+        {
+            builder.AddJsonFile(Path.Combine(gateway, "appsettings.Development.json"), optional: false);
+        }
+
+        return builder.Build();
     }
 }

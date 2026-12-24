@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.25 · Owner: Kerim · Last updated: 2026-12-23
+Status: Draft v0.37 · Owner: Kerim · Last updated: 2026-12-24
 
 ---
 
@@ -55,13 +55,16 @@ In:
 
 Explicitly out:
 - `stream: true` → `400 stream_not_supported` (comes in v1)
-- Dashboard UI, admin API, tenant self-service (v1)
+- Dashboard UI and admin API (Console milestone, §14), tenant self-service (v1)
 - Caching, Redis, multi-replica correctness (v2)
 - Embeddings, images, audio. Unknown request fields (tools, response_format, …) are passed through untouched, with no special handling.
 
+### Console — "see and test it end to end" (before deploy, ~1 week)
+- Weir Console (§14): a local, operator-only UI over read-only admin endpoints — requests table, tenant panel, Playground, chaos panel.
+
 ### v1 — "you can see it work"
 - Streaming (SSE) with usage taken from the final chunk (`stream_options.include_usage`)
-- Dashboard (React + Vite + TypeScript): cost per tenant, p95 latency, fallback count, budget remaining
+- Dashboard charts on top of the Console (§14): cost per tenant over time, p95 latency, fallback count
 - Public demo page: demo key with a tiny budget + **chaos button** that switches the deployed MockProvider into failure mode, so fallback is visible live
 - k6 load-test results published in the README
 - Infrastructure as code (Bicep); migrations run by the pipeline instead of at startup
@@ -71,7 +74,7 @@ Explicitly out:
 - Redis-backed distributed rate limiting and budgets (multi-replica)
 - Limit a single tenant's contribution to a provider's circuit breaker (§12)
 - Exact-match response cache, later a semantic cache
-- Admin API, key rotation
+- Admin write API (tenant management from the Console), key rotation
 
 ## 5. Functional requirements (v0)
 
@@ -264,7 +267,7 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
 
 - A provider's `BaseUrl` must be absolute `http` or `https`, and **`https` when the provider has an `ApiKey`** (loopback addresses excepted, for local fakes): the key must never travel in clear text. It must not contain user info, a query or a fragment: a credential belongs in `ApiKey` (a header), while HttpClient's logs and spans carry the request URI. Checked at startup; the app refuses to start otherwise.
 - `MaxResponseBodyBytes` (§5.1) caps how much of an upstream response is buffered, so a misbehaving provider can't exhaust memory.
-- The `mock` provider and the `mock` and `demo-fallback` aliases (MockProvider, §5.8) exist **only in `appsettings.Development.json`**, for local runs. The provider has no key, so `http` is allowed. Production configuration never contains them. `demo-fallback` is `mock` then `primary` / `openai/gpt-oss-20b` (Groq): with MockProvider in `server_error` it shows a real fallback (`x-weir-attempts: 2`, `weir.fallbacks`) locally. The second target is Groq because it answers reliably; `gemini-helium` timed out on half the calls in the first demo. It calls a real provider, so it is for manual demos only, never for tests or k6.
+- The `mock` provider and the `mock` and `demo-fallback` aliases (MockProvider, §5.8) exist **only in `appsettings.Development.json`**, for local runs. The provider has no key, so `http` is allowed. Production configuration never contains them. `demo-fallback` is `mock` then `primary` / `openai/gpt-oss-20b` (Groq): with MockProvider in `server_error` it shows a real fallback (`x-weir-attempts: 2`, `weir.fallbacks`) locally. The second target is Groq because it answers reliably; `gemini-helium` timed out on half the calls in the first demo. It calls a real provider, so it is for manual demos only, never for tests or k6. The `mock-b` provider and the `local-fallback` alias (both Development only) give a fallback with no real provider (§14.5).
 - `IpRateLimit`, `ConcurrencyLimit` and `ForwardedHeaders` are described in §5.3. Production sets `ForwardedHeaders.Enabled = true` and `KnownNetworks` explicitly (§9).
 
 `Pricing` is an array, not a dictionary keyed by model id: model ids can contain `:` or `/`, and `:` is the .NET configuration key separator. A model with no price gets `cost_usd = null` and a warning metric; the request is not failed. Startup validation rejects a price for an unknown provider, an empty model, a negative price or a (provider, model) priced twice. `OutputPer1M` is the provider's output price *including thinking tokens*. Prices change: re-check them against `docs/pricing-sources.md` when changing a model.
@@ -307,7 +310,8 @@ Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_
 - Never store prompt/completion content or any key.
 - `error_code` holds one of Weir's own codes, never a provider's or a client's text: the §5.1 code of the error Weir answered with; `upstream_client_error` for a provider 4xx passed through to the client; none for a 2xx. `alias` is recorded only once the request's `model` is known to be a configured alias (not for `model_not_found` or a request that failed validation).
 - A request whose client disconnected before Weir answered (while the reservation was made, or during the upstream call) is logged with `status_code` 499 and `error_code` `client_disconnected` (nginx's convention). Used only in the log: it is never returned to a client, there is nobody left to receive it.
-- `estimated_tokens` is the reservation estimate, recorded so the gap between estimate and actual usage can be measured (§12, §13).
+- `prompt_tokens` / `completion_tokens` are what the request **charged to the budget**: the billed tokens of every attempt added together (provider usage, or the estimate for an attempt settled at the estimate, ADR-0003). Both are null when nothing was charged (rejected before a reservation, or released). `usage_estimated` = at least part of that charge is Weir's estimate. Billing is read from these columns, never from `status_code`: a 429 `budget_exceeded` after a billed attempt (AC 12b) carries a charge, a released 502 doesn't.
+- `estimated_tokens` is the reservation estimate, recorded so the gap between estimate and actual usage can be measured (§12, §13). It is never a charge.
 - Cost = `prompt_tokens` × `InputPer1M` + output tokens × `OutputPer1M` (output tokens = actual − `prompt_tokens`, §5.4), divided by 1,000,000, with the price from `Pricing` at request time.
 - Written in the same transaction as settle/release (§5.4), **before** the response is returned. This keeps tests deterministic and the `x-weir-budget-remaining` header accurate, at the cost of one database round trip per request (v1 may move it to a background channel if measurements justify it).
 - Requests rejected before a reservation is made get a plain insert. If that insert fails, the error is logged and the response is unchanged.
@@ -486,3 +490,106 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 ## 13. Open questions
 - ~~Which real providers?~~ Resolved in v0.3: primary Groq, secondary Google Gemini (OpenAI-compatible endpoint) — two companies for real failure isolation (§5.5). Model ids and prices set in v0.5 (step 4.4, §5.5).
 - Should the gateway inject a completion limit when the client sends none? v0: no, reserve the default instead — injecting one would break the "change only the base URL" promise. Revisit with real usage data from `request_log.estimated_tokens` vs. actual tokens.
+
+## 14. Weir Console (milestone before deploy)
+
+Why: the local demo (`scripts/demo.sh`) showed that matching terminal output, traces and metrics by hand is slow. The Console puts every request on one row, with its trace one click away, and lets an operator drive the gateway (Playground, chaos) from the same screen. Target: about one week, after v0 and before deploy (step 10). Decision record: ADR-0006.
+
+### 14.1 What it is — and isn't
+- An **operator-only tool**. Locally it runs under the AppHost; after deploy, too, it is open only to the operator who holds the admin key. It is **not** the public demo page: the public demo (a demo key with a tiny budget + a chaos button for visitors, §4 v1) is a separate v1 topic and does not reuse the admin key.
+- How `/admin/*` is protected in production — an IP limiter, a network restriction (internal-only ingress / allow-list), or switched off entirely (`Weir:Admin:ApiKey` unset) — is **decided at the deploy step**. Until then the only production rule is that the admin key is unset by default, so `/admin/*` doesn't exist.
+- Out of scope: tenant management from the UI (create / deactivate stays in the CLI, §5.2), charts and history (v1), authentication beyond one shared admin key, streaming.
+
+### 14.2 Architecture
+- `src/Weir.Console`: React + Vite + TypeScript single-page app, run by the AppHost as a Vite app on a fixed port, `http://localhost:5070` (next to the gateway's 5080 and MockProvider's 5090 / 5091). Vite's dev-server proxy sends `/v1/*` and `/admin/*` to the gateway (address from the AppHost as `WEIR_GATEWAY_URL`), so the browser talks to one origin (no CORS on the gateway). The proxy adds no `X-Forwarded-For`.
+- Backend: a new feature folder `Admin/` in the gateway, mapped under `/admin`. No separate backend project.
+- Node.js: the current Active LTS major (26), pinned in `.nvmrc`; CI uses the same file. `package-lock.json` is committed and installed with `npm ci`.
+- No UI component library, no router, no data-fetching library: plain CSS built on design tokens (§14.7), hash-based tabs, a small polling hook.
+- **Live view by polling**: the requests table (with its tenant filter list), the tenant panel and the chaos panel refresh every 2 s while the browser tab is visible (Page Visibility API). No SSE or WebSocket.
+  - **Hidden tab = no calls.** While `document.visibilityState` is `hidden`, every poll stops: no timer stays armed, and a call already in flight schedules no next one. A view opened in a hidden tab makes no call until it is shown. On return, each poll refreshes at once and then continues every 2 s. Why: after deploy, a Console tab left open in the background would otherwise query the gateway, and wake its database (Neon, ADR-0005), every 2 s and use up the free plan's compute hours.
+  - The "Live, every 2 s" indicator says "Paused" (neutral dot) while the tab is hidden.
+
+### 14.3 Admin authentication
+- `Weir:Admin:ApiKey`. Unset or empty → no admin route, scheme or policy exists and `/admin` and everything below it answer 404 (an anonymous catch-all; otherwise the fallback policy would answer 401 as for any unknown path). Set → at least 32 characters without surrounding whitespace, otherwise startup fails. The AppHost generates it once and keeps it in its secrets, like the database password and the mock control token.
+- Sent as `Authorization: Bearer <admin key>`. A separate authentication scheme (`AdminKey`) with its own policy on the `/admin` group. Comparison: SHA-256 of both sides, then `CryptographicOperations.FixedTimeEquals`. The key and its hash are never logged.
+- The admin key is not a tenant key and a tenant key is not an admin key: the tenant handler only runs on `/v1/*`, the admin handler only on `/admin/*`.
+- `/admin/*` stays out of everything metered on `/v1`: no per-IP or per-tenant rate limit, no concurrency slot, no budget, no `request_log` row, not counted in `weir.requests`. ASP.NET Core's request span is still traced.
+- Unauthenticated or wrong key → 401 in the OpenAI error shape (`authentication_error` / `invalid_api_key`, §5.1), so the Console handles one error format.
+- In the browser the operator pastes the admin key once (surrounding whitespace trimmed); the Console checks it with `GET /admin/info` and keeps it in `sessionStorage` (gone when the tab closes) only after a 200, and returns to the key screen on any 401. A 404 there means `/admin` is off, and the key screen says so.
+
+### 14.4 Admin endpoints
+JSON, camelCase. Read-only, except the chaos switch, which changes MockProvider's state and no gateway data. Nothing here reads, stores or returns prompt or completion content, or any key or key hash.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/admin/info` | `{ dashboardUrl, chaosEnabled }`. `dashboardUrl` = `Weir:Admin:DashboardUrl` (set by the AppHost from the dashboard resource's allocated `https` endpoint, else `http`, because the port changes per start; null if unknown; an absolute http(s) URL, otherwise startup fails, because the Console turns it into links) |
+| GET | `/admin/requests` | `request_log` rows, newest first (by `id`), joined with the tenant's name. Query: `tenantId` (uuid), `outcome`, `traceId`, `before` (an `id`; keyset pagination), `limit` (1–200, default 50). Response: `{ items, nextBefore }` (`nextBefore` null on the last page) |
+| GET | `/admin/tenants` | Every tenant, active or not: `id, name, keyPrefix, isActive, rpmLimit, dailyTokenLimit, allowedAliases, day, usedTokens, reservedTokens, remainingTokens`. `day` is today's UTC date from the gateway's `TimeProvider`; no `daily_usage` row → 0 used, 0 reserved. `remainingTokens` = max(0, limit − used − reserved), as in `x-weir-budget-remaining`. Response: `{ items }`, ordered by name. The field list is fixed; no key hash |
+| GET | `/admin/chaos/mode` | Current mode of every configured MockProvider: `{ targets: [{ target, mode }] }`; a target that doesn't answer is listed with `mode: null` |
+| POST | `/admin/chaos/mode` | Body `{ "mode": "ok" \| "rate_limited" \| "server_error" \| "slow" \| "hang" }`, plus an optional `"target": "a" \| "b"` (default `a`, §14.5). Forwarded to MockProvider's `POST /_control/mode` |
+
+`/admin/requests` rules:
+- A row carries: `id, createdAt, tenantId, tenantName, alias, provider, model, statusCode, errorCode, promptTokens, completionTokens, estimatedTokens, usageEstimated, costUsd, latencyMs, attempts, fallbackUsed, traceId`. The field list is fixed; adding a field is a SPEC change. Token fields mean what the §5.6 columns mean: `promptTokens` / `completionTokens` null = nothing was billed.
+- `outcome`: `ok` (no `error_code`), `error` (any `error_code`), or one of Weir's own error codes (§5.1 codes, `upstream_client_error`, `client_disconnected`). Anything else → 400.
+- `traceId`: exactly 32 lowercase hex digits, otherwise 400. **A trace search always needs `tenantId`** (400 without it): every lookup is scoped to one tenant, the same way the Console shows them. Another tenant's `tenantId` with a valid trace id returns no rows.
+- Index: `request_log(trace_id)` (migration `AddRequestLogTraceIdIndex`); the existing `(tenant_id, created_at)` index serves the tenant filter. The newest-first scan uses the primary key.
+- Validation errors → 400 in the OpenAI error shape (`invalid_request_error` / `invalid_request`).
+
+Chaos rules:
+- Configured by `Weir:Admin:MockControl:Targets:<a|b>:{BaseUrl,Token}`. Unconfigured (production) → `/admin/chaos/*` returns 404 and `chaosEnabled` is false.
+- The control token is sent only from the gateway to MockProvider. It never reaches the browser, a response, a log line or a trace attribute.
+- An invalid mode or target → 400 without an upstream call. MockProvider unreachable, timed out (`Weir:Admin:MockControl:TimeoutSeconds`, default 5) or answering non-2xx → 502 `upstream_unavailable`.
+- `POST` success → 204 (no body; the Console reads the new state with `GET`). The body is a JSON object with only `mode` and an optional `target` (null = `a`), no duplicate keys, at most 1 KiB (larger → 413 `payload_too_large`). A valid target that isn't configured → 400. The gateway builds MockProvider's body itself; nothing from the client's request is forwarded. MockProvider's error body is never passed on.
+- `GET` lists the configured targets in order `a`, `b`; `mode` is null when a target is unreachable, times out, answers non-2xx or answers something other than a known mode.
+- Startup validation (when `/admin` is enabled): target names only `a` / `b`; a target with only one of `BaseUrl` / `Token` fails (one with neither is ignored); `BaseUrl` absolute http(s), no user info, query or fragment, and https unless it is a loopback address (the token goes along); `Token` at least 16 characters without surrounding whitespace (MockProvider's own minimum); `TimeoutSeconds` 1–60. The control call follows no redirects, keeps no cookies and writes no HttpClient log lines.
+
+### 14.5 Fully local fallback
+- The AppHost runs a second MockProvider instance, `mockprovider-b`, with its own control token. The gateway knows it as provider `mock-b` (Development only, like `mock`, §5.5).
+- New Development-only alias `local-fallback`: `mock` then `mock-b`. With `mock` in `server_error` and `mock-b` in `ok`, a request falls back without calling a real provider (`x-weir-attempts: 2`, `fallback_used = true`). `demo-fallback` (→ Groq) stays for manual demos.
+- The chaos panel switches each instance separately (`target` a / b).
+
+### 14.6 Screens
+1. **Requests** (home, opened right after the key is accepted): one row per `request_log` row — time, tenant, alias, outcome (status + `error_code`), provider / model, attempts, fallback, tokens billed (prompt / completion from provider usage; `≈ total` with an explanatory tooltip when `usageEstimated`; "—" when nothing was billed, §5.6 — the reservation estimate is never shown as a charge), cost ("—" with a tooltip saying whether nothing was billed or the model has no price), latency, and in one "Request" cell the request id with icon buttons (each with an accessible name) to copy it and to open its trace in the Aspire dashboard (`{dashboardUrl}/traces/detail/{traceId}`; no link without `dashboardUrl` or `traceId`). Time shows the date too for rows not from today; the full timestamp and a truncated tenant name's full text are in tooltips. At 1440 px every column fits; narrower, the table scrolls horizontally inside its frame. Filters: tenant, outcome. Search by request id, enabled only once a tenant is selected; changing the tenant ends the search. "Load more" pages with `before`; polling refreshes the newest page and keeps the rows loaded below it (if more new rows arrived than one page holds, the list restarts from the newest page rather than show a gap). **When `/admin/info` returns `dashboardUrl: null`, a visible warning says so** ("Dashboard address not found", with the variable name and the `aspire-dashboard` resource to check), so a renamed dashboard resource after an Aspire upgrade is noticed instead of the links silently disappearing.
+   - The outcome filter's list of error codes is a copy of the gateway's `ErrorCode.All` in the Console; a .NET test fails when the two differ.
+2. **Tenants**: per tenant, today's budget as a bar (used / reserved / limit) with its percentage right next to it and the numbers below, remaining tokens, RPM limit, allowed aliases, active / inactive. Active tenants come first; inactive ones are hidden by default behind a "Show inactive (N)" button (no button when there are none).
+3. **Playground**: paste a tenant key, pick an alias from `GET /v1/models` (called with that key, so it counts against the tenant's RPM like any client), type a prompt, send a non-streaming chat completion through `/v1/chat/completions`. Shown: the completion text, status, `x-weir-provider`, `x-weir-model`, `x-weir-attempts`, `x-weir-budget-remaining`, `x-weir-request-id`, and from the log row fetched with `/admin/requests?tenantId=…&traceId=<request id>`: tokens, cost, fallback, latency, error code. The row exists before the response returns (§5.6). **No new `/v1` response headers** for tokens or cost.
+   - The tenant behind the pasted key is found by its display prefix: the key's first 8 characters against `keyPrefix` from `/admin/tenants` (the key itself never goes to `/admin`); if several tenants share the prefix, each is tried until one has the row. The Console checks the key's format (`wr_` + 32 characters) before calling `/v1/models`, and shows the matched tenant's name, RPM limit and remaining tokens next to the key.
+   - The request is one user message with `max_completion_tokens: 512`, so a click reserves a small, predictable part of the budget. A few example prompts fill the prompt field.
+   - Errors are explained in words per error code (what happened, why, what to do: e.g. `Retry-After` as "try again in 12 s", the budget reset as "in 5 h 12 min"), with the gateway's `message` as a secondary line; the raw body is never shown. A `429 budget_exceeded` names the numbers when both are known: the request's reservation estimate (the log row's `estimatedTokens`, "≈N tokens, Weir's estimate") against the tenant's remaining tokens. The estimate is still never shown as a charge.
+   - After every send the Console reads `/admin/tenants` again, so the tenant summary next to the key shows what the request left. "Budget left today" is `x-weir-budget-remaining` on a 2xx; on an error (no such header, §5.1) it is the tenant's `remainingTokens` from that read, labelled as such. Refusals that have no log row (401, 429 `rate_limited`, 503 `server_overloaded`, §5.6) say so instead of looking one up.
+   - Latency is the log row's (measured in the gateway); without a row, the browser's round trip, labelled as such.
+   - When chaos is available, a hint points to the Chaos tab: `mock` → `server_error`, then send with `local-fallback`.
+4. **Chaos**: current mode of `mock` and `mock-b`, buttons for the five modes, and a hint to send a `local-fallback` request from the Playground and watch the Requests table.
+   - One card per target from `GET /admin/chaos/mode` (`a` = `mock`, `b` = `mock-b`), polled so a mode changed by a script (seed, demo) shows up. Mode badge: `ok` green, any other mode amber (a fault switched on on purpose), `null` red "unreachable". Each mode has one line on what MockProvider does and how Weir reacts (§5.5); the current mode's button is pressed (`aria-pressed`).
+   - A click sends `POST` with `mode` and `target`, disables every mode button until it settles, then reads the state back with `GET` (the `POST` has no body). A failed switch (502) is explained inside that target's card; a 401 returns to the key screen.
+   - With `chaosEnabled` false the tab says chaos is off (no control targets, local AppHost only) and makes no call.
+
+Privacy in the browser: the Playground's prompt, completion and tenant key live only in React state — never in `localStorage`, `sessionStorage`, the URL or a log. Content is rendered as text, never as HTML (`dangerouslySetInnerHTML` is not used). A Content-Security-Policy for the built Console is decided at the deploy step; Vite's dev server injects inline scripts, so locally there is none.
+
+### 14.7 Look
+Plain and readable, good enough for portfolio screenshots. Design tokens as CSS custom properties, used everywhere: a neutral palette plus three semantic colors (ok, fallback / warning, error), a 4 px spacing scale, a type scale (system UI font; monospace with tabular figures for numbers, ids and tokens), radii and one border color. Light theme; sufficient contrast (WCAG AA) for text and badges.
+- **Color meaning:** green = healthy / served, amber = needs attention (refused, client-side 4xx, fallback, missing dashboard), red = failed (5xx), neutral = information (e.g. "Chaos available"). **One accent color** (navy) for every interactive element: primary buttons, the active tab, links, focus rings, the logo.
+  - **Exception — resource fill gauges** (the Tenants budget bar): their color says how full a resource is, not how a request ended: green below 80 % of the limit (used + reserved), amber from 80 %, red once nothing is left (remaining 0). They are separate from the request outcome badges: a `429 budget_exceeded` badge stays amber, because it is an expected refusal, not a failure — even though the bar of the tenant it refused is red.
+- **Layout:** the header's content and the page share one centered max-width column. Header: logo + "Weir Console" on the left, the hash tabs (Requests · Tenants · Playground · Chaos) next to it, status badges and "Sign out" on the right.
+- **Logo:** a single-color inline SVG mark — a wave spilling over a low dam's crest (a weir) — also used as the favicon.
+- **Key screen:** a password field with a placeholder; the hint where the local AppHost keeps the key (`Parameters:admin-api-key`) shows only in a development build (`import.meta.env.DEV`). The AppHost runs the Vite dev server with `NODE_ENV=development` (Aspire would pass `production`, because the AppHost runs as Production).
+
+### 14.8 Tests and checks
+- **Backend**: integration tests (WebApplicationFactory + Testcontainers PostgreSQL; the MockProvider control call goes to a stub `HttpMessageHandler`), one or more per criterion below.
+- **Frontend**: Vitest + Testing Library (jsdom) component tests, `fetch` replaced by a hand-written fake.
+- **End to end**: one Playwright smoke test (Chromium only), run by `scripts/verify.sh e2e` against a running AppHost; not in CI.
+- `scripts/verify.sh`: `fast` adds the Console's format check (Prettier), lint (ESLint), type check and build; `full` adds `npm audit` and the Vitest run. `npm audit` fails on any advisory in production dependencies, and only on high / critical in development dependencies (they run on the developer's machine and in CI, never in the shipped bundle). `audit` runs the same npm check.
+
+### 14.9 Acceptance criteria — Console
+C1. `/admin/*` without a key, with a wrong key, or with a tenant key → 401 in the OpenAI error shape. With `Weir:Admin:ApiKey` unset → 404. A key shorter than 32 characters fails at startup.
+C2. The admin key on `/v1/*` → 401.
+C3. `/admin/*` uses no per-IP or per-tenant rate limit and no budget, writes no `request_log` row and isn't counted in `weir.requests`: with the IP bucket exhausted, `/admin/info` still answers 200.
+C4. `/admin/requests` returns rows newest first; `tenantId` and `outcome` (`ok`, `error`, a specific code) filter correctly; paging with `before` returns every row exactly once; an unknown `outcome`, a malformed `tenantId` or a `limit` outside 1–200 → 400.
+C5. `traceId` without `tenantId` → 400; a malformed `traceId` → 400; with the right tenant → that row; with another tenant's id → no rows.
+C6. A `/admin/requests` row has exactly the fields of §14.4 — no content, key, key prefix or key hash.
+C7. `/admin/tenants` shows today's used / reserved / remaining per tenant, inactive tenants included; after the gateway's clock crosses UTC midnight, yesterday's usage shows as 0.
+C8. `POST /admin/chaos/mode` forwards the mode to the selected MockProvider with its control token; the token appears in no response; an invalid mode or target → 400 without an upstream call; MockProvider failing → 502; unconfigured → 404.
+C9. (Vitest) The requests table renders a row's columns and its trace link; changing a filter changes the query; request-id search is disabled until a tenant is selected.
+C10. (Vitest) The Playground shows the completion, the `x-weir-*` headers and the log row's tokens and cost, and writes neither the prompt nor the tenant key to storage.
+C11. (Vitest) Without an admin key the key screen is shown; a 401 from `/admin/*` clears the key and shows it again.
+C12. (Playwright, local) With the AppHost running: enter the admin key; send a request from the Playground and see its row in the table; set `mock` to `server_error`; a `local-fallback` request shows `fallback` with 2 attempts and provider `mock-b`; set `mock` back to `ok`. No real provider is called.

@@ -89,7 +89,7 @@ public sealed class ChatRequest
         if (streaming)
         {
             error = new ApiError(
-                StatusCodes.Status400BadRequest, "invalid_request_error", "stream_not_supported",
+                StatusCodes.Status400BadRequest, "invalid_request_error", ErrorCode.StreamNotSupported,
                 "Streaming is not supported yet. Send the request with \"stream\": false.");
             return false;
         }

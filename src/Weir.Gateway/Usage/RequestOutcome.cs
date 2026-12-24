@@ -22,7 +22,7 @@ public sealed class RequestOutcome
 
 public static class RequestMetrics
 {
-    private const string ClientDisconnected = ChatCompletionHandler.ClientDisconnected;
+    private static readonly string ClientDisconnected = ErrorCode.ClientDisconnected.Value;
 
     /// <summary>Records <paramref name="outcome"/> for the request, if it is one <c>weir.requests</c> counts.</summary>
     public static void SetOutcome(this HttpContext context, string outcome)
@@ -80,7 +80,7 @@ public static class RequestMetrics
 
         if (failed)
         {
-            return context.RequestAborted.IsCancellationRequested ? ClientDisconnected : "internal_error";
+            return context.RequestAborted.IsCancellationRequested ? ClientDisconnected : ErrorCode.InternalError.Value;
         }
 
         return outcome.Outcome ?? FromStatus(context.Response.StatusCode);
@@ -92,7 +92,7 @@ public static class RequestMetrics
         < 400 => RequestOutcome.Ok,
         StatusCodes.Status404NotFound => "not_found",
         StatusCodes.Status405MethodNotAllowed => "method_not_allowed",
-        >= 500 => "internal_error",
+        >= 500 => ErrorCode.InternalError.Value,
         _ => "client_error",
     };
 }

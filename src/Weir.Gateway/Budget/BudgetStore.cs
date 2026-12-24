@@ -79,6 +79,13 @@ public sealed class BudgetStore(WeirDbContext db, TimeProvider timeProvider, IOp
         SELECT count(*) FROM changed
         """;
 
+    /// <summary>The budget day a new reservation counts against: today's UTC date on the gateway's clock (SPEC §5.4).</summary>
+    public static DateOnly UtcToday(TimeProvider timeProvider)
+    {
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        return DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
+    }
+
     /// <summary>
     /// Reserves <paramref name="estimate"/> tokens on today's (UTC) row, creating it if needed. Null when the
     /// reservation would take the tenant over its daily limit; nothing is reserved then.
@@ -91,7 +98,7 @@ public sealed class BudgetStore(WeirDbContext db, TimeProvider timeProvider, IOp
     public async Task<Reservation?> TryReserveAsync(Guid tenantId, long estimate, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(estimate);
-        var day = DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
+        var day = UtcToday(timeProvider);
 
         var rows = await ExecuteAsync(
             Command(ReserveSql, Uuid(tenantId), Date(day), BigInt(estimate)),

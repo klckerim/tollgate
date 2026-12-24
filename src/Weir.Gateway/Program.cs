@@ -1,3 +1,4 @@
+using Weir.Gateway.Admin;
 using Weir.Gateway.Auth;
 using Weir.Gateway.Budget;
 using Weir.Gateway.Cli;
@@ -19,6 +20,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.AddServiceDefaults();
 builder.AddData();
 builder.AddAuth();
+builder.AddAdmin();
 builder.AddAliasRouting();
 builder.AddBudget();
 builder.AddProviderClients();
@@ -40,6 +42,7 @@ app.UseChatCompletionConcurrencyLimit();
 
 app.MapHealthEndpoints();
 app.MapV1Endpoints();
+app.MapAdminEndpoints();
 
 await app.RunAsync();
 return 0;

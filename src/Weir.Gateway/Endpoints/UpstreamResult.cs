@@ -39,7 +39,7 @@ public sealed class UpstreamResult(UpstreamResponse upstream, RouteTarget target
             {
                 // The provider's text can't be passed as-is in an OpenAI-shaped API; it isn't logged either.
                 await OpenAiErrors.WriteAsync(
-                    context, upstream.StatusCode, "invalid_request_error", "upstream_client_error",
+                    context, upstream.StatusCode, "invalid_request_error", ErrorCode.UpstreamClientError,
                     $"The provider rejected the request with status {upstream.StatusCode}.");
                 return;
             }

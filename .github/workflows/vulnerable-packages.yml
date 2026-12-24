@@ -1,7 +1,8 @@
 name: Vulnerable packages
 
 # Advisories get published while nobody pushes. This runs the same check as `scripts/verify.sh full` once a day,
-# without the build and the tests: restore, then fail on any known-vulnerable package, direct or transitive.
+# without the build and the tests: restore, then fail on any known-vulnerable package, direct or transitive, and run
+# the Console's npm audit (any production advisory, high / critical development advisories).
 on:
   schedule:
     - cron: "17 5 * * *" # daily, 05:17 UTC (off the hour, when scheduled runs pile up)
@@ -28,6 +29,11 @@ jobs:
 
       # Installs the SDK pinned in global.json.
       - uses: actions/setup-dotnet@v6
+
+      # Node at the major pinned in .nvmrc (SPEC §14.2). npm audit reads package-lock.json; nothing is installed.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
 
       - name: Audit
         run: scripts/verify.sh audit

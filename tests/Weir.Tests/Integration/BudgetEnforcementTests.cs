@@ -265,7 +265,10 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         Assert.Equal("budget_exceeded", row.ErrorCode);
         Assert.Equal("fast", row.Alias);
         Assert.Null(row.Provider);
-        Assert.Equal(gateway.Estimate(RequestBody), row.EstimatedTokens);
+        Assert.Equal(gateway.Estimate(RequestBody), row.EstimatedTokens); // the estimate is recorded, not billed
+        Assert.Null(row.PromptTokens);
+        Assert.Null(row.CompletionTokens);
+        Assert.False(row.UsageEstimated);
         Assert.Equal(0, row.Attempts);
     }
 
@@ -316,7 +319,7 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
 
         var row = await gateway.WaitForLogRowAsync();
         Assert.Equal(ChatCompletionHandler.ClientClosedRequest, row.StatusCode);
-        Assert.Equal(ChatCompletionHandler.ClientDisconnected, row.ErrorCode);
+        Assert.Equal(ErrorCode.ClientDisconnected.Value, row.ErrorCode);
         Assert.Null(row.Provider); // released before the attempt, not after a cancelled one
         Assert.Equal(0, row.Attempts);
         Assert.Empty(primary.Requests);
@@ -343,7 +346,7 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         Assert.Equal(1, primary.CancelledCalls); // the upstream call was cancelled, not left running
         Assert.Empty(secondary.Requests); // nobody is waiting for an answer: no fallback
         Assert.Equal(ChatCompletionHandler.ClientClosedRequest, row.StatusCode);
-        Assert.Equal(ChatCompletionHandler.ClientDisconnected, row.ErrorCode);
+        Assert.Equal(ErrorCode.ClientDisconnected.Value, row.ErrorCode);
         Assert.Equal("primary", row.Provider);
         Assert.Equal(1, row.Attempts);
         Assert.True(row.UsageEstimated);
@@ -368,7 +371,7 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         var row = await gateway.WaitForLogRowAsync();
         Assert.Equal(1, primary.CancelledCalls);
         Assert.Equal(ChatCompletionHandler.ClientClosedRequest, row.StatusCode);
-        Assert.Equal(ChatCompletionHandler.ClientDisconnected, row.ErrorCode);
+        Assert.Equal(ErrorCode.ClientDisconnected.Value, row.ErrorCode);
         Assert.Equal("primary", row.Provider);
         Assert.Equal(1, row.Attempts);
         Assert.False(row.UsageEstimated);
@@ -390,7 +393,7 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         Assert.Equal((0, 0), await gateway.UsageAsync());
         var row = Assert.Single(await gateway.LogRowsAsync());
         Assert.Equal(400, row.StatusCode);
-        Assert.Equal(ChatCompletionHandler.UpstreamClientError, row.ErrorCode); // never the provider's code
+        Assert.Equal(ErrorCode.UpstreamClientError.Value, row.ErrorCode); // never the provider's code
         Assert.Equal("primary", row.Provider);
         Assert.Null(row.PromptTokens);
         Assert.Null(row.CostUsd);
@@ -409,6 +412,11 @@ public sealed class BudgetEnforcementTests(PostgresFixture postgres)
         var row = Assert.Single(await gateway.LogRowsAsync());
         Assert.Equal(502, row.StatusCode);
         Assert.Equal("upstream_unavailable", row.ErrorCode);
+        // Released, so nothing was billed: no tokens (SPEC §5.6), which the Console shows as "—".
+        Assert.Null(row.PromptTokens);
+        Assert.Null(row.CompletionTokens);
+        Assert.False(row.UsageEstimated);
+        Assert.Null(row.CostUsd);
     }
 
     [Fact]

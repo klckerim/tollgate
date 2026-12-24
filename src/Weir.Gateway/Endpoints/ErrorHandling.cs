@@ -15,7 +15,7 @@ public static partial class ErrorHandling
             var logger = context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Weir.Errors");
             LogUnhandled(logger, exception, context.Request.Path);
             return OpenAiErrors.WriteAsync(
-                context, StatusCodes.Status500InternalServerError, "api_error", "internal_error",
+                context, StatusCodes.Status500InternalServerError, "api_error", ErrorCode.InternalError,
                 "An internal error occurred.");
         }));
 

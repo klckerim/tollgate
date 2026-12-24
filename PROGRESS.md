@@ -1,23 +1,7 @@
 # Progress
 
 ## Last session
-2026-12-24 — **Flaky startup-failure tests fixed** (`fix/mockprovider-startup-flaky`, from `main`). CI failed on `MockProviderTests.Weak_control_token_fails_startup`: `ObjectDisposedException` instead of the validation message. Root cause: a race in `WebApplicationFactory`'s `DeferredHost.StartAsync`. The app's own `await app.RunAsync()` fails in `ValidateOnStart` and disposes the host; if the factory thread asks for `IHostApplicationLifetime` after that, it gets the disposed provider and the real error is lost. Not reproducible by looping (0/100, 0/80 under CPU load); reproduced every time by delaying the factory between `Build` and `Start` (2/2 red, and `Startup_fails_with_an_invalid_route_table` red too). Fix: `Infrastructure/HostStartupErrors` collects the host's logged startup errors (logged before the dispose, so complete in both orders); both factories expose `StartupFailure()`; the 7 startup-failure tests assert on it. With the forced delay: 9/9 green; validation removed → 2 red. No retry, no skip, no app change. `verify.sh full` green, 590/590.
-
-2026-12-23 (7) — **Request id for the demo (user's request after running it):** every `/v1/*` response carries `x-weir-request-id` = the request's W3C trace id, errors included; `request_log.trace_id` (migration `AddRequestLogTraceId`); SPEC v0.25 (§5.1, §5.6, AC 5b), 7 tests, two mutation checks. `demo.sh` prints per request the request id, the dashboard trace link and the log row by trace id, and per step the metric + filter; `docs/DEMO.md` has a per-step table (expected status → where to look → what you see). One full run; all 12 trace links rendered in headless Chrome and opened the right trace.
-
-2026-12-23 (6) — **Local acceptance demo (roadmap item 2) done:** `scripts/demo.sh` + `docs/DEMO.md`. One full run against the AppHost: 9/9 steps as expected, tenants deactivated on exit, trace chain of the fallback checked with `aspire otel spans`. Deploy-sizing recommendation from the user written down (open questions), not applied.
-
-2026-12-23 (5) — Hardening decided by the user after 8b, all done: JSON shape limits before the tree (`077b74a`, fix `675009f`), body-read deadline + Kestrel min body rate (`641e4ba`, fix `4d65277`), `k6-release-1797904835` deactivated (every k6 tenant is now inactive). code-reviewer + security-reviewer run on both items; their memory findings were fixed and re-measured before push. SPEC v0.24. `verify.sh full` green, 583/583.
-
-2026-12-23 (4) — **Pre-deploy cleanup closed.** Legacy `function_call` counted (`b26d4c1`); tenant `k6-12149` deactivated in the local AppHost DB; docs-only commits may skip local verify (`1ff00d4`, CLAUDE.md); 8b global concurrency limit + 4 MiB response cap (`517879a`, SPEC v0.21), code-reviewer and security-reviewer run before commit (no blockers). `verify.sh full` green, 555/555.
-
-2026-12-23 (3) — Connect hang closed (`0f788d9`; dns-check was not a clean "ok" after the switch to 1.1.1.1, see the closing note). Cleanup items 6 (`25080b6`), 7 (`bbd6481`) and 8a (`fea6f48`) done; stopped at ~50 % context before 8b. `verify.sh full` green after each item, 547/547.
-
-2026-12-23 (2) — Cold-connect hang solved (cause: this machine's DNS, not the gateway) and cleanup items 4–5 done; stopped at ~50 % context before item 6. `verify.sh full` green, 546/546, four runs, no flaky test seen.
-
-Earlier 2026-12-23 — Roadmap changed (cleanup → local demo → Weir Console → deploy); Azure dropped, ADR-0005 (Render + Neon) Proposed. Pre-deploy cleanup items 1–3 done (SPEC v0.16).
-
-Previous: 2026-12-22 (2) — Follow-ups before step 10. Development-only `demo-fallback` alias (`f42f158`, SPEC v0.11; secondary switched from Gemini helium to Groq in SPEC v0.12) with a live fallback demo; k6 re-measured with a Release gateway (`9b6de43`); MockProvider hardening deferred to v1 (user decision); PR #5 `feat/v0` → `main` opened. `verify.sh full` green, 533/533. The user merges PR #5.
+2026-12-24 (14) — **Console milestone complete; PR `feat/console` → `main` opened for the user's review (not merged).** (1) `04923c2`: the smoke probe's dependency on `Weir:CircuitBreaker` (FailureRatio 0.5, MinimumThroughput 5, BreakSeconds 30) and the 60 s Playwright timeout written next to the probe and in `docs/CONSOLE.md`. (2) `40d4d58` final touch-ups: every Requests row ≥ 44 px (`--table-row-height`; measured in headless Chromium: "—" rows were 37 px, two-line provider cells 43.75 px); amber budget fill `--color-warning-fill` #b07800 (3.4:1 on the track, WCAG 1.4.11; #bf8700 rejected at 2.8:1), amber text stays `--color-warning-fg`. (3) Whole-branch code-reviewer + security-reviewer (`main...feat/console`): nothing blocking; all findings applied — `b21b4d6` Requests list bounded to the rows loaded (pages × 50), stale "Load more" pages dropped after a poll restart, tenant filter polled, Playground log lookup falls back to the post-send tenants read, shared-prefix test; `ccc7f09` `verify.sh e2e` ignores INT/TERM during cleanup, `seed-console.sh` localhost-only URLs, AppHost installer `npm ci --ignore-scripts` (checked on a real AppHost start: `npm ci` ran, Console 200, `verify.sh e2e` green). Mutations: race guard, row cap, post-send lookup → red. `verify.sh full` green: 756/756 .NET + 95/95 Vitest. The user approved the review and touch-ups. (4) Before merge, on the user's request (deploy: a background tab must not wake Neon every 2 s): every poll pauses while the tab is hidden and refreshes at once on return (already `usePolling`'s behaviour, now pinned per view: Requests + its tenant list, Tenants, Chaos; plus a hook test for a tick in flight when the tab hides, and a view opened in a hidden tab makes no call); the live indicator says "Paused" while hidden (`LiveIndicator`, `usePageVisible`). SPEC v0.37 §14.2. **Next: the user reviews CI and the PR and merges.**
 
 ## Done
 - SPEC.md (v0.2), CLAUDE.md, ADR-0001, README stub.
@@ -139,6 +123,7 @@ Previous: 2026-12-22 (2) — Follow-ups before step 10. Development-only `demo-f
 - [ADR-0002](docs/adr/0002-budget-enforcement-in-postgresql.md) — daily budget as one conditional upsert; settle/release + log in one statement; reserve not cancellable once sent; client gone after reserve → release, no upstream (Accepted).
 - [ADR-0004](docs/adr/0004-metric-names-and-genai-conventions.md) — `weir.*` metric names; GenAI semconv only for the stable `error.type` and duration buckets, with a mapping table (Accepted).
 - [ADR-0003](docs/adr/0003-settle-when-the-provider-may-have-billed.md) — settle at the estimate whenever the provider may have billed; release only when billing is impossible; re-reserve before a fallback (Accepted). Implemented in step 6.
+- [ADR-0006](docs/adr/0006-console-behind-admin-endpoints.md) — Console as a SPA over the gateway's `/admin`, separate admin key pasted by the operator, no new `/v1` headers, chaos through the gateway (Accepted).
 - [ADR-0005](docs/adr/0005-deploy-target-render-and-neon.md) — deploy to Render free web service + Neon free Postgres instead of Azure (**Proposed**; accepted at the deploy step after the listed checks).
 
 ## Findings for step 6 (from the 4.4 smoke test) — addressed in step 6
@@ -155,7 +140,7 @@ Previous: 2026-12-22 (2) — Follow-ups before step 10. Development-only `demo-f
 ## Roadmap (changed by the user, 2026-12-23)
 1. **Pre-deploy cleanup** — every open item that doesn't depend on the deploy platform (session of 2026-12-23).
 2. **Local acceptance demo** — `scripts/demo.sh` + `docs/DEMO.md`. ✅ 2026-12-23 (6).
-3. **Weir Console** — the v1 dashboard, moved before deploy: React + Vite + TypeScript; Playground, usage panel, chaos panel; read-only admin endpoints behind a separate admin key. Planned as its own milestone (spec + plan first).
+3. **Weir Console** — SPEC §14, ADR-0006, in progress on `feat/console` (plan below); moved before deploy: React + Vite + TypeScript; Playground, usage panel, chaos panel; read-only admin endpoints behind a separate admin key. Planned as its own milestone (spec + plan first).
 4. **Deploy (step 10)** — last. No deploy before the product has been seen and tested end to end through a UI locally.
 
 Platform: Azure is out. Candidate Render free web service + Neon free Postgres (both card-free, Frankfurt) — ADR-0005, **Proposed**; the user verifies that Render needs no card. SPEC v0.13 §9 carries the note. Nothing Azure-specific is built (OIDC, budget alert, Application Insights).
@@ -182,10 +167,34 @@ Next, in this order (decisions already made by the user):
 Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `main` (dispatch and schedule), so `audit` mode works on a runner.
 
 ## Next step
-- Before a demo on a new network: `dotnet run scripts/dns-check.cs` (`docs/troubleshooting.md`).
-- The user runs `scripts/demo.sh` themselves (roadmap item 2 is built and was run once, see below).
-- **Roadmap item 3 — Weir Console:** its own milestone, spec + plan first (React + Vite + TypeScript; Playground, usage panel, chaos panel; read-only admin endpoints behind a separate admin key).
-- Decide the deploy-sizing and slot questions below at the deploy step.
+- PR #7 merged by the user (`aaa6252`); `main` merged into `feat/console` (`d814106`, no content change).
+- **Console step 8 done** (`fb88ab4`): Tenants panel — table per tenant: name + key prefix, active / inactive badge, today's budget as a stacked bar (used solid, reserved striped, same color) with `used · reserved · limit` and a percent, remaining, RPM, alias chips; `Budget day … (UTC)` in the header; polled every 2 s; last list kept under an error callout; empty state points to the CLI. Colors in `budget.ts`: green < 80 % taken (used + reserved), amber ≥ 80 %, red at `remainingTokens` 0 (the user's earlier note; §14.7 would call a refusal amber). Checked in headless Chrome (fake `/admin` + Vite dev, scratch only): fits at 1440 and 1024 px. 12 new Vitest cases (51 total); mutations of the amber / red rules → red. **Next: the user reviews the Tenants screen, then step 9 (Playground, C10).**
+- Known test gaps from the step 5 review (accepted): the real handler's `AllowAutoRedirect = false` / `UseCookies = false` aren't exercised (stub replaces the primary handler); no client-abort test for the chaos call (the timeout-vs-abort filter is covered only on the timeout side).
+- Carried: admin key has a length rule only, no entropy rule; the AppHost generates it, and the production protection of `/admin` is decided at deploy (§14.1).
+
+## Weir Console milestone (roadmap item 3) — plan approved 2026-12-24
+User's decisions: admin key pasted by the operator (`sessionStorage`); e2e smoke local only (`verify.sh e2e`), Chromium only; `mockprovider-b` + `local-fallback` alias approved (add in step 5 without asking); `npm audit` fails on any production advisory, high/critical only for dev dependencies (rationale as a comment in `verify.sh`); Node = Active LTS 26 locally and in CI (`.nvmrc`); no UI library, design tokens for screenshot-quality look; `/admin` production protection decided at deploy. code-reviewer + security-reviewer before committing steps 2, 3 and 5. Stop and wrap up when context nears 50 %.
+
+| # | Work | Criteria | Status |
+|---|---|---|---|
+| 1 | SPEC §14, ADR-0006, CLAUDE.md | — | ✅ |
+| 2 | `Admin/`: options, `AdminKey` scheme, `/admin/info`, AppHost admin key | C1–C3 | ✅ `7a76062` |
+| 3 | `request_log(trace_id)` index + `GET /admin/requests` | C4–C6 | ✅ `21be6f6` |
+| 4 | `GET /admin/tenants`, AppHost `DashboardUrl` | C7 | ✅ `15d6d0c` |
+| 5 | Chaos proxy, `mockprovider-b`, `mock-b`, `local-fallback` | C8 | ✅ `378da99` |
+| 6 | `src/Weir.Console` scaffold, AppHost Vite app, verify.sh + CI Node, key screen | C11 | ✅ `1686ca1` |
+| 7 | Requests table (+ look from the step 6 review) | C9 | ✅ `918031c`, fixes `e36c5f2`; screens approved by the user 2026-12-24 |
+| 8 | Tenant panel | — | ✅ `fb88ab4`, touch-ups `11a738c`; approved by the user 2026-12-24 |
+| 9 | Playground | C10 | ✅ `d421086`, fixes `01f04a7`; approved by the user 2026-12-24 |
+| 10 | Chaos panel | — | ✅ `855c17f`; approved by the user 2026-12-24 (real AppHost) |
+| 11 | Playwright smoke, `verify.sh e2e`, `docs/CONSOLE.md` | C12 | ✅ `2c9540a`; approved by the user 2026-12-24 |
+| 12 | Touch-ups, whole-branch review, PR to `main` | — | ✅ `40d4d58`, `b21b4d6`, `ccc7f09`; PR open, merge by the user |
+
+**Final touch-up list** (user, 2026-12-24) — ✅ done in `40d4d58`:
+- Requests table: row heights differ (the two-line provider / model cell makes rows taller, rows with "—" there are shorter). Give rows a fixed minimum height.
+- Tenants budget bar: the amber fill at ~85 % reads brownish (it uses `--color-warning-fg`, a text color). Use a brighter amber for the fill; any text in that color must still pass WCAG AA.
+
+Step 4 risk resolved: the AppHost passes the dashboard URL reliably (environment callback, checked on two starts). It relies on Aspire's internal resource name `aspire-dashboard`; if a later Aspire renames it, `dashboardUrl` becomes null (trace links disappear, nothing fails): recheck on Aspire upgrades. `AddViteApp` (Aspire.Hosting.JavaScript 17.0.2) checked with Context7 in step 6.
 
 ## Local acceptance demo (roadmap item 2) — 2026-12-23
 - `scripts/demo.sh`, run next to the AppHost; Enter between steps, `DEMO_AUTO=1` for a scripted run (exit 1 if a status was unexpected). Steps: `/v1/models`, `fast` → Groq, invalid key 401, alias not allowed 403, fallback (mock `server_error` → Groq, `x-weir-attempts: 2`, mock back to `ok`), RPM 429 with `Retry-After`, budget 429 `budget_exceeded`, nesting / value-count 400s, `request_log` rows via psql. dns-check runs first and warns when slow.
@@ -210,6 +219,9 @@ Unchanged: PR #5 is merged (`877c2f2`); `vulnerable-packages.yml` ran green on `
 10. Delivery (last, after the demo and the Console; target per ADR-0005) — 10.1 Dockerfile · 10.2 deploy workflow, probes, shutdown grace (AC 18) · 10.3 README, live `curl` (AC 19, 20)
 
 ## Open questions
+- **Deploy note (user decision 2026-12-24, step 10):** `/admin/requests?outcome=<code>` without `tenantId` has no `error_code` index: a rare code scans the PK backwards. Fine at demo size; if `request_log` grows in production: partial index `(id) where error_code is not null`, or require `tenantId` for specific codes.
+- **Deploy note (user decision 2026-12-24, step 10):** migrations use plain `CREATE INDEX` (blocks `request_log` writes while building). Fine while the table is small; a new index on a large production table uses `CREATE INDEX CONCURRENTLY` with `suppressTransaction`.
+- ~~(step 3 review) `AdminRequests.ErrorCodes` hand-kept copy~~ → closed: `Endpoints/ErrorCode` is the only source (typed, so `ApiError`, `OpenAiErrors` and the log row accept nothing else); the filter uses `ErrorCode.TryParse`; `Admin_requests_outcome_filter_finds_every_error_code_the_gateway_can_produce`.
 - **(2026-12-23, deploy sizing) `ConcurrencyLimit.MaxRequests` for Render free.** SPEC §12 (v0.24): worst-case request ~85 MiB (measured), gateway baseline ~166 MiB RSS (Debug, macOS) → about 4 slots on 512 MB; alternatively `MaxRequestBodyBytes` 1 MiB (~15 slots). Default stays 32. Decide at the deploy step; re-measure baseline RSS in the deploy container; consider `DOTNET_GCHeapHardLimitPercent`.
   - **User's recommendation for the deploy (2026-12-23, not applied yet):** `MaxRequestBodyBytes` 1 MiB + `ConcurrencyLimit.MaxRequests` ~12. The numbers (baseline RSS, worst-case request) are re-measured inside the deploy container with a Release build before they are set.
 - **(2026-12-23, review, MEDIUM) Slow response readers** still hold a slot and their buffered response: Kestrel `MinResponseDataRate` is at its 240 B/s default. Option: set it from config like the body rate (e.g. 16 KiB/s). Depends on whether Render's proxy buffers responses — check at deploy.

@@ -491,3 +491,6 @@ $RECYCLE.BIN/
 
 # k6 run output (load/run-overhead.sh); results worth keeping go into load/README.md
 load/results/
+
+# Weir Console (src/Weir.Console) build output
+src/Weir.Console/dist/

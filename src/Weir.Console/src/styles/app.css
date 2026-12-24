@@ -1,0 +1,828 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  line-height: var(--line-normal);
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+.mono,
+code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+code {
+  font-size: var(--text-sm);
+}
+
+.muted {
+  color: var(--color-text-muted);
+}
+
+.small {
+  font-size: var(--text-xs);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.link {
+  color: var(--color-link);
+  font-weight: var(--weight-medium);
+  text-decoration: none;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+/* Layout: the header's content and the page share one centered column */
+.container {
+  width: 100%;
+  max-width: var(--content-width);
+  margin: 0 auto;
+  padding: 0 var(--gutter);
+}
+
+/* Controls */
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border: var(--border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  background: var(--color-surface-sunken);
+}
+
+.button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.button-primary {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.button-primary:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+}
+
+.button-small {
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.button-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-link);
+}
+
+.input {
+  width: 100%;
+  min-height: 36px;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--text-md);
+}
+
+.input::placeholder {
+  color: var(--color-text-muted);
+  font-family: var(--font-sans);
+}
+
+.input:disabled {
+  background: var(--color-surface-sunken);
+  cursor: not-allowed;
+}
+
+.input[aria-invalid='true'] {
+  border-color: var(--color-error-fg);
+}
+
+.select {
+  padding-right: var(--space-8);
+}
+
+.field-label,
+.control-label {
+  font-weight: var(--weight-semibold);
+}
+
+.control-label {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.field-error {
+  color: var(--color-error-fg);
+  font-size: var(--text-sm);
+}
+
+.hint {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.callout {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+}
+
+.callout-warning {
+  background: var(--color-warning-bg);
+  color: var(--color-warning-fg);
+}
+
+.callout-error {
+  background: var(--color-error-bg);
+  color: var(--color-error-fg);
+}
+
+.callout code {
+  font-size: var(--text-xs);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.badge-info {
+  background: var(--color-info-bg);
+  color: var(--color-info-fg);
+}
+
+.badge-ok {
+  background: var(--color-ok-bg);
+  color: var(--color-ok-fg);
+}
+
+.badge-warning {
+  background: var(--color-warning-bg);
+  color: var(--color-warning-fg);
+}
+
+.badge-error {
+  background: var(--color-error-bg);
+  color: var(--color-error-fg);
+}
+
+/* Key screen */
+.key-screen {
+  display: grid;
+  min-height: 100vh;
+  padding: var(--space-6);
+  place-items: center;
+}
+
+.key-card {
+  display: grid;
+  width: min(440px, 100%);
+  gap: var(--space-3);
+  padding: var(--space-8);
+  border: var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.key-mark {
+  color: var(--color-accent);
+}
+
+.key-title {
+  font-size: var(--text-2xl);
+  line-height: var(--line-tight);
+}
+
+.key-card .button-primary {
+  margin-top: var(--space-2);
+}
+
+/* Header */
+.topbar {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  border-bottom: var(--border);
+  background: var(--color-surface);
+}
+
+.topbar-inner {
+  display: flex;
+  height: var(--topbar-height);
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+.brand-mark {
+  display: inline-flex;
+  color: var(--color-accent);
+}
+
+.tabs {
+  display: flex;
+  height: 100%;
+  gap: var(--space-1);
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-3);
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  color: var(--color-text-muted);
+  font-weight: var(--weight-medium);
+  text-decoration: none;
+}
+
+.tab:hover {
+  color: var(--color-text);
+}
+
+.tab[aria-current='page'] {
+  border-bottom-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.topbar-status {
+  display: flex;
+  flex: 1;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+/* Page */
+.content {
+  display: grid;
+  /* minmax(0, …): a grid track otherwise grows to its widest child, so a wide table would stretch the page instead of
+     scrolling inside .table-wrap. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  padding-top: var(--space-6);
+  padding-bottom: var(--space-10);
+}
+
+.view {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+.view-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.view-title {
+  font-size: var(--text-xl);
+  line-height: var(--line-tight);
+}
+
+.live-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-ok-fg);
+}
+
+/* Hidden tab: polling has stopped, so the dot is neutral instead of green. */
+.live-indicator-paused .live-dot {
+  background: var(--color-text-muted);
+}
+
+.panel {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-5);
+  border: var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+
+.empty {
+  padding: var(--space-10) var(--space-5);
+  text-align: center;
+}
+
+/* Requests: filters */
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-4);
+}
+
+.control {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 200px;
+}
+
+.search {
+  flex: 1;
+  min-width: 320px;
+  max-width: 560px;
+}
+
+.search-row {
+  display: flex;
+  gap: var(--space-2);
+}
+
+/* Requests: table */
+.table-wrap {
+  overflow-x: auto;
+  border: var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.table th,
+.table td {
+  padding: 6px var(--space-2);
+  white-space: nowrap;
+  border-bottom: var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.table tbody td {
+  /* On a table cell, height is a minimum: every row is at least this tall, whatever its cells hold. */
+  height: var(--table-row-height);
+}
+
+.table th {
+  background: var(--color-surface-sunken);
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+.table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.table tbody tr:hover {
+  background: var(--color-accent-subtle);
+}
+
+.table .num {
+  text-align: right;
+}
+
+.th-hint {
+  font-weight: var(--weight-regular);
+}
+
+.provider {
+  display: grid;
+  /* Grid items may shrink below their content; keep room for a typical model id such as openai/gpt-oss-120b. */
+  min-width: 140px;
+  line-height: var(--line-tight);
+}
+
+/* An approximate charge (≈, usage settled at Weir's estimate): amber like other "look closer" signals. */
+.table td.estimated {
+  color: var(--color-warning-fg);
+}
+
+.truncate {
+  display: inline-block;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+
+.truncate-tenant {
+  max-width: 120px;
+}
+
+.truncate-model {
+  max-width: 160px;
+}
+
+.request-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.request-cell > .mono {
+  margin-right: var(--space-1);
+}
+
+/* 24 × 24 px: the WCAG 2.2 minimum target size; the name comes from aria-label. */
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-link);
+  cursor: pointer;
+}
+
+.icon-button:hover {
+  background: var(--color-accent-subtle);
+}
+
+.load-more {
+  display: flex;
+  justify-content: center;
+}
+
+.view-heading {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.view-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+/* Tenants */
+.tenants-table td {
+  padding-top: var(--space-2);
+  padding-bottom: var(--space-2);
+}
+
+.tenants-table tr.inactive td {
+  color: var(--color-text-muted);
+}
+
+.tenant-cell {
+  display: grid;
+  line-height: var(--line-tight);
+}
+
+.tenant-name {
+  /* max-content: the Aliases column takes the spare width (.fill), which would squeeze a truncatable name to nothing. */
+  width: max-content;
+  max-width: 200px;
+  font-weight: var(--weight-medium);
+}
+
+.budget {
+  display: grid;
+  gap: var(--space-1);
+}
+
+/* A column with width 100% takes the table's spare width; the others shrink to their content. */
+.table .fill {
+  width: 100%;
+}
+
+.budget-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* The bar's fill takes the level's color: green with room left, amber when nearly used, red when used up (§14.7).
+   Reserved tokens are the same color, striped: taken, but not billed yet. */
+.budget-bar {
+  display: flex;
+  flex: none;
+  width: 200px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+}
+
+.budget-ok {
+  --budget-color: var(--color-ok-fg);
+}
+
+.budget-warning {
+  --budget-color: var(--color-warning-fill);
+}
+
+.budget-error {
+  --budget-color: var(--color-error-fg);
+}
+
+.budget-used {
+  background: var(--budget-color);
+}
+
+.budget-reserved {
+  background: repeating-linear-gradient(135deg, var(--budget-color) 0 2px, transparent 2px 4px);
+}
+
+.budget-percent {
+  /* Room for "100%" so the numbers below line up; left-aligned, right next to the bar. */
+  min-width: 4ch;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.budget-percent-warning {
+  color: var(--color-warning-fg);
+}
+
+.budget-percent-error {
+  color: var(--color-error-fg);
+}
+
+.budget-numbers {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+
+.alias-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.alias {
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-info-bg);
+  color: var(--color-info-fg);
+  font-size: var(--text-xs);
+  line-height: 20px;
+}
+
+/* Playground */
+.callout-info {
+  background: var(--color-info-bg);
+  color: var(--color-info-fg);
+}
+
+.playground {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+/* Side by side once both fit: the form at a reading width, the result takes the rest. */
+@media (min-width: 1100px) {
+  .playground {
+    grid-template-columns: minmax(360px, 440px) minmax(0, 1fr);
+  }
+}
+
+.playground-form {
+  gap: var(--space-5);
+}
+
+.field {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.textarea {
+  min-height: 112px;
+  font-family: var(--font-sans);
+  line-height: var(--line-normal);
+  resize: vertical;
+}
+
+.examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.chip {
+  padding: var(--space-1) var(--space-3);
+  border: var(--border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-link);
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.chip:hover {
+  border-color: var(--color-accent);
+  background: var(--color-accent-subtle);
+}
+
+.playground-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.key-tenant {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.playground-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+.panel-title {
+  font-size: var(--text-lg);
+  line-height: var(--line-tight);
+}
+
+.answer {
+  gap: var(--space-3);
+}
+
+/* The completion is text from the provider: rendered as text (never HTML), its line breaks kept. */
+.answer-text {
+  font-size: var(--text-lg);
+  line-height: var(--line-normal);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.error-panel {
+  gap: var(--space-3);
+  border-left-width: 4px;
+}
+
+.error-panel-warning {
+  border-left-color: var(--color-warning-fg);
+}
+
+.error-panel-error {
+  border-left-color: var(--color-error-fg);
+}
+
+.error-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.behind {
+  gap: var(--space-4);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: var(--space-4) var(--space-5);
+  margin: 0;
+}
+
+.fact {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.fact dd {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.fact-wide {
+  grid-column: 1 / -1;
+  padding-top: var(--space-3);
+  border-top: var(--border);
+}
+
+.request-id {
+  overflow-wrap: anywhere;
+}
+
+.trace-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: var(--space-2);
+}
+
+/* Chaos */
+.chaos-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+@media (min-width: 900px) {
+  .chaos-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.chaos-card {
+  gap: var(--space-3);
+  align-content: start;
+}
+
+.chaos-card-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.chaos-card-heading .badge {
+  margin-left: auto;
+}
+
+.mode-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* The current mode: the accent marks the selected control (SPEC §14.7), aria-pressed says it to assistive tech. */
+.mode-current,
+.mode-current:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+}

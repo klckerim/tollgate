@@ -32,40 +32,36 @@ public sealed partial class ChatCompletionHandler(
     public const int ClientClosedRequest = 499;
 
     /// <summary>The log's error code that goes with <see cref="ClientClosedRequest"/>.</summary>
-    public const string ClientDisconnected = "client_disconnected";
+    private static readonly ErrorCode ClientDisconnected = ErrorCode.ClientDisconnected;
 
-    /// <summary>
-    /// The log's error code for a provider 4xx passed through to the client. Weir's constant, never the provider's code
-    /// (SPEC §5.6).
-    /// </summary>
-    public const string UpstreamClientError = "upstream_client_error";
+    private static readonly ErrorCode UpstreamClientError = ErrorCode.UpstreamClientError;
 
     private static readonly ApiError UpstreamUnavailable = new(
-        StatusCodes.Status502BadGateway, "api_error", "upstream_unavailable",
+        StatusCodes.Status502BadGateway, "api_error", ErrorCode.UpstreamUnavailable,
         "The upstream provider could not complete the request.");
 
     private static readonly ApiError UpstreamInvalidResponse = new(
-        StatusCodes.Status502BadGateway, "api_error", "upstream_invalid_response",
+        StatusCodes.Status502BadGateway, "api_error", ErrorCode.UpstreamInvalidResponse,
         "The upstream provider returned an invalid response.");
 
     private static readonly ApiError UpstreamCircuitOpen = new(
-        StatusCodes.Status503ServiceUnavailable, "api_error", "upstream_circuit_open",
+        StatusCodes.Status503ServiceUnavailable, "api_error", ErrorCode.UpstreamCircuitOpen,
         "Every provider for this model is temporarily unavailable. Try again later.");
 
     private static readonly ApiError BudgetExceeded = new(
-        StatusCodes.Status429TooManyRequests, "rate_limit_error", "budget_exceeded",
+        StatusCodes.Status429TooManyRequests, "rate_limit_error", ErrorCode.BudgetExceeded,
         "This request would exceed the daily token budget. The budget resets at 00:00 UTC.");
 
     private static readonly ApiError BudgetStoreUnavailable = new(
-        StatusCodes.Status503ServiceUnavailable, "api_error", "service_unavailable",
+        StatusCodes.Status503ServiceUnavailable, "api_error", ErrorCode.ServiceUnavailable,
         "The service is temporarily unavailable. Try again later.");
 
     private static readonly ApiError BodyReadTimeout = new(
-        StatusCodes.Status408RequestTimeout, "invalid_request_error", "request_timeout",
+        StatusCodes.Status408RequestTimeout, "invalid_request_error", ErrorCode.RequestTimeout,
         "The request body was not received in time.");
 
     private static readonly ApiError InternalError = new(
-        StatusCodes.Status500InternalServerError, "api_error", "internal_error", "An internal error occurred.");
+        StatusCodes.Status500InternalServerError, "api_error", ErrorCode.InternalError, "An internal error occurred.");
 
     public async Task<IResult> HandleAsync(HttpContext context)
     {
@@ -99,7 +95,7 @@ public sealed partial class ChatCompletionHandler(
         if (body is null)
         {
             return await RejectAsync(call, new ApiError(
-                StatusCodes.Status413PayloadTooLarge, "invalid_request_error", "payload_too_large",
+                StatusCodes.Status413PayloadTooLarge, "invalid_request_error", ErrorCode.PayloadTooLarge,
                 $"The request body is larger than {limit} bytes."));
         }
 
@@ -116,7 +112,7 @@ public sealed partial class ChatCompletionHandler(
         {
             // The client's string stays out of the log: only configured aliases are recorded.
             return await RejectAsync(call, new ApiError(
-                StatusCodes.Status404NotFound, "not_found_error", "model_not_found",
+                StatusCodes.Status404NotFound, "not_found_error", ErrorCode.ModelNotFound,
                 $"The model '{request.Model}' does not exist."));
         }
 
@@ -124,7 +120,7 @@ public sealed partial class ChatCompletionHandler(
         if (!tenant.AllowedAliases.Contains(request.Model))
         {
             return await RejectAsync(call, new ApiError(
-                StatusCodes.Status403Forbidden, "permission_error", "model_not_allowed",
+                StatusCodes.Status403Forbidden, "permission_error", ErrorCode.ModelNotAllowed,
                 $"This API key is not allowed to use the model '{request.Model}'."));
         }
 
@@ -425,7 +421,7 @@ public sealed partial class ChatCompletionHandler(
     /// release here: settling reported usage goes through the success path.
     /// </summary>
     private async Task FinishAsync(
-        Call call, Reservation reservation, AttemptDecision decision, BilledTokens estimated, int statusCode, string errorCode)
+        Call call, Reservation reservation, AttemptDecision decision, BilledTokens estimated, int statusCode, ErrorCode errorCode)
     {
         if (decision.Budget == AttemptBudget.Release)
         {
@@ -580,7 +576,7 @@ public sealed partial class ChatCompletionHandler(
     private RequestLog Log(
         Call call,
         int statusCode,
-        string? errorCode,
+        ErrorCode? errorCode,
         BilledTokens? billed = null,
         bool usageEstimated = false,
         decimal? costUsd = null)
@@ -600,7 +596,7 @@ public sealed partial class ChatCompletionHandler(
             Provider = call.Target?.Provider,
             Model = call.Target?.Model,
             StatusCode = statusCode,
-            ErrorCode = errorCode,
+            ErrorCode = errorCode?.Value,
             PromptTokens = tokens?.Input,
             CompletionTokens = tokens?.Output,
             EstimatedTokens = call.Estimate,
@@ -671,11 +667,11 @@ public sealed partial class ChatCompletionHandler(
         }
 
         /// <summary>The client left and its reservation was released: the row says <paramref name="errorCode"/>.</summary>
-        public void Written(string errorCode)
+        public void Written(ErrorCode errorCode)
         {
             if (outcome is not null)
             {
-                outcome.Outcome = errorCode;
+                outcome.Outcome = errorCode.Value;
                 outcome.Alias = Alias;
             }
         }
