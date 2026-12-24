@@ -96,7 +96,9 @@ if [[ "$mode" == "e2e" ]]; then
   # fields as dots. Then the tenant is deactivated (tried even if create failed: it can fail after the insert).
   e2e_cleanup() {
     local status=$? found
-    trap - EXIT INT TERM
+    # Ignore further Ctrl+C / TERM while cleaning up: a second Ctrl+C must not skip the redaction or the deactivation.
+    trap - EXIT
+    trap '' INT TERM
     if [[ -d "$results_dir" ]]; then
       while IFS= read -r -d '' file; do
         redact -pi "$file" || true

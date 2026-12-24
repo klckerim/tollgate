@@ -33,6 +33,13 @@ cd "$ROOT"
 
 GATEWAY_URL="${GATEWAY_URL:-http://localhost:5080}"
 MOCK_URL="${MOCK_URL:-http://localhost:5090}"
+# Tenant keys and the mock control token are sent to these addresses: local only, as in `verify.sh e2e`. A leftover
+# export pointing elsewhere (k6, deploy) would otherwise send them off the machine over plain http.
+local_url='^http://(localhost|127\.0\.0\.1)(:[0-9]+)?/?$'
+if [[ ! "$GATEWAY_URL" =~ $local_url || ! "$MOCK_URL" =~ $local_url ]]; then
+  echo "GATEWAY_URL and MOCK_URL must be http://localhost[:port] (keys and the control token are sent there)." >&2
+  exit 2
+fi
 # Keep in step with the Aspire packages (CLAUDE.md).
 ASPIRE_CLI="aspire.cli@17.0.2"
 APPHOST="src/Weir.AppHost/Weir.AppHost.csproj"

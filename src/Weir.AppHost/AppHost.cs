@@ -75,6 +75,9 @@ var gateway = builder.AddDotnetProject("gateway", "../Weir.Gateway/Weir.Gateway.
 // 5173, which other local projects take) so the address is the same on every start. AddViteApp registers the endpoint
 // and passes the allocated target port as PORT, which vite.config.ts reads.
 builder.AddViteApp("console", "../Weir.Console")
+    // Install from the lock file only, without package install scripts, as scripts/verify.sh does: `npm install` could
+    // re-resolve versions and run a dependency's install script on the developer's machine.
+    .WithNpm(installCommand: "ci", installArgs: ["--ignore-scripts", "--no-audit", "--no-fund"])
     .WithEndpoint("http", endpoint => endpoint.Port = 5070)
     .WithEnvironment("WEIR_GATEWAY_URL", gateway.GetEndpoint("http"))
     // Aspire passes NODE_ENV=production because the AppHost runs as Production; under the dev server that turns off
