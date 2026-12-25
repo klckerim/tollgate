@@ -192,14 +192,19 @@ export function PlaygroundView({ dashboardUrl, chaosEnabled }: PlaygroundViewPro
     // Every request can change the tenant's budget (a charge, a release, other requests settling meanwhile): read the
     // tenants again, for the summary next to the key and for the budget figures of an error, which carries no
     // x-weir-budget-remaining (SPEC §5.1).
+    // Kept here too: the read can answer before the run is 'done' (the log lookup below may wait for it), and then
+    // update() has nothing to change yet.
+    let after: TenantsAfter = { kind: 'loading' };
     const tenantsAfter = call((adminKey) => fetchTenants(adminKey, controller.signal)).then(
       (items) => {
         setTenants(items);
+        after = { kind: 'loaded', items };
         update((current) => ({ ...current, tenantsAfter: { kind: 'loaded', items } }));
         return items;
       },
       (failure: unknown) => {
         if (!isAbort(failure) && !(failure instanceof AdminKeyRejectedError)) {
+          after = { kind: 'failed' };
           update((current) => ({ ...current, tenantsAfter: { kind: 'failed' } }));
         }
         return null;
@@ -224,11 +229,11 @@ export function PlaygroundView({ dashboardUrl, chaosEnabled }: PlaygroundViewPro
           : requestId === null
             ? 'The response carried no request id.'
             : 'No tenant in /admin/tenants matches this key’s prefix.';
-      setRun({ ...done, browserMs, log: { kind: 'none', reason }, tenantsAfter: { kind: 'loading' } });
+      setRun({ ...done, browserMs, log: { kind: 'none', reason }, tenantsAfter: after });
       return;
     }
 
-    setRun({ ...done, browserMs, log: { kind: 'loading' }, tenantsAfter: { kind: 'loading' } });
+    setRun({ ...done, browserMs, log: { kind: 'loading' }, tenantsAfter: after });
     let log: LogState;
     try {
       // The row is written before the response returns (SPEC §5.6), so one lookup is enough.
@@ -391,7 +396,7 @@ function KeyStatus({
     case 'empty':
       return (
         <span id={id} className="hint">
-          From <code>tenants create</code>, or <code>scripts/seed-console.sh</code>. Kept in this page only.
+          From <code>tenants create</code>. Kept in this page only.
         </span>
       );
     case 'malformed':

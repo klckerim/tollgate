@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RequestRow, TenantRow } from '../api/admin';
@@ -420,6 +420,28 @@ describe('playground errors (SPEC §14.6: readable, no raw JSON)', () => {
     expect(fact('Budget left today')).toHaveAttribute('title', expect.stringMatching(/^From \/admin\/tenants/));
     // The estimate is never shown as a charge.
     expect(fact('Tokens billed')).toHaveTextContent('—');
+  });
+
+  it('Shows_the_budget_left_after_an_error_when_the_first_tenants_read_failed', async () => {
+    let tenantReads = 0;
+    gatewayWith(() => errorResponse(429, 'budget_exceeded', 'Daily budget exceeded.', { 'Retry-After': '18720' }))
+      .on('GET /admin/tenants', () =>
+        ++tenantReads === 1
+          ? json(500, {})
+          : json(200, { items: [tenant({ usedTokens: 199880, remainingTokens: 120 })] }),
+      )
+      .on(`GET ${logPath}`, () =>
+        json(200, { items: [logRow({ statusCode: 429, errorCode: 'budget_exceeded' })], nextBefore: null }),
+      );
+    renderWithSession(<PlaygroundView dashboardUrl={dashboardUrl} chaosEnabled />);
+
+    await send();
+
+    // The tenants read after the send answered before the run was done: its figure must not be lost.
+    await waitFor(() => {
+      expect(fact('Budget left today')).toHaveTextContent('120 tokens');
+    });
+    expect(tenantReads).toBe(2);
   });
 
   it('Says_so_when_the_gateway_cannot_be_reached', async () => {
