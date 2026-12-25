@@ -102,7 +102,7 @@ cleanup() {
     if [[ "$(set_mock_mode ok 2>/dev/null)" =~ ^2 ]]; then
       note "MockProvider set back to 'ok'."
     else
-      warn "could not set MockProvider back to 'ok': curl -X POST $MOCK_URL/_control/mode -d '{\"mode\":\"ok\"}'"
+      warn "could not set MockProvider back to 'ok': use the Console's Chaos tab, or the MockProvider command in CLAUDE.md"
     fi
   fi
   rm -rf "$WORK"

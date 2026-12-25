@@ -345,7 +345,7 @@ pause
 step "Per-tenant rate limit → 429 rate_limited" \
   "a tenant over its RPM gets 429 with Retry-After, before its body is read (AC 16). $RPM has 2 rpm."
 chat_body "$WORK/mock.json" mock "Hello"
-for i in 1 2 3 4; do
+for _ in 1 2 3 4; do
   request POST /v1/chat/completions "$RPM_KEY" "$WORK/mock.json"
   if [[ "$STATUS" == "429" ]]; then
     break

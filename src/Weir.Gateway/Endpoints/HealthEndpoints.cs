@@ -6,7 +6,7 @@ namespace Weir.Gateway.Endpoints;
 public static class HealthEndpoints
 {
     /// <summary>
-    /// Maps the health endpoints in every environment: Container Apps uses them as probes (SPEC §5.1).
+    /// Maps the health endpoints in every environment: the deploy platform uses them as probes (SPEC §5.1).
     /// </summary>
     public static IEndpointRouteBuilder MapHealthEndpoints(this IEndpointRouteBuilder app)
     {

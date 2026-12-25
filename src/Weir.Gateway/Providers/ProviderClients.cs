@@ -16,8 +16,8 @@ public static class ProviderClients
     public static string PipelineKey(string provider) => $"provider-{provider.ToLowerInvariant()}";
 
     /// <summary>
-    /// One named client per configured provider (SPEC §5.5): no <c>HttpClient.Timeout</c> (per-attempt timeouts and
-    /// the circuit breaker come with the resilience pipeline), redirects not followed, responses decompressed so
+    /// One named client per configured provider (SPEC §5.5): no <c>HttpClient.Timeout</c> (<see cref="ProviderForwarder"/> applies
+    /// the per-attempt timeout; the resilience pipeline holds only the circuit breaker), redirects not followed, responses decompressed so
     /// <c>usage</c> can be read and capped at <see cref="GatewayOptions.MaxResponseBodyBytes"/>, no cookies. Default headers are the allow-list's fixed part; nothing from the client is copied.
     /// </summary>
     public static TBuilder AddProviderClients<TBuilder>(this TBuilder builder)
