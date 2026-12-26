@@ -6,7 +6,7 @@ Direction (owner, 2026-12-26): Weir is a self-hosted, OpenAI-compatible LLM gate
 
 ## Order
 
-A1 + A3 → C1 → A2 → C2 → B → D → E
+A1 + A3 → C1 → A2 → C2 → B0 → B → D → E
 
 - A1 + A3 come first so the current gateway can be tried with a real client (Open WebUI, streaming off) before anything new is built.
 - **Everything after C1 may be reordered by what real use shows.**
@@ -23,6 +23,7 @@ A step is done only when `scripts/verify.sh full` is green **and** the owner has
 | C1 | Completion cap, token budget | M | medium | ADR-0008 |
 | A2 | Streaming (SSE) | L | **high** | ADR-0007 (draft) |
 | C2 | Budget in micro-USD, day or month | L | **high** | new ADR |
+| B0 | Weir's own message for passed-through provider errors | S | low | — |
 | B | Key management: admin write API, Keys screen, 1:N keys | L | medium | new ADR |
 | D | Console restructure | L | low–medium | ADR-0006 update |
 | E | One-command install with docker compose | M | medium | ADR-0006 update |
@@ -31,7 +32,7 @@ A step is done only when `scripts/verify.sh full` is green **and** the owner has
 
 ## A1 — `/v1/models` compatibility
 
-Status: planned, not started.
+Status: **done** on `feat/open-webui-trial`; tried in Open WebUI and approved by the owner on 2026-12-26.
 
 - Today: `GET /v1/models` returns the tenant's allowed aliases that exist in configuration, `{"object":"list","data":[{"id","object":"model","owned_by":"weir"}]}`. It counts against the tenant's RPM and writes no log row (SPEC §5.1).
 - Gap: OpenAI's Model object also has `created` (Unix seconds). Strict clients and SDK types expect it.
@@ -40,7 +41,7 @@ Status: planned, not started.
 
 ## A3 — Open WebUI sample
 
-Status: planned, not started.
+Status: **done** on `feat/open-webui-trial` (`samples/open-webui/`); tried and approved by the owner on 2026-12-26. What the trial showed is in PROGRESS.md.
 
 - `samples/open-webui/docker-compose.yml` + `samples/open-webui/README.md`.
 - **A sample compose file, not an AppHost resource.** Open WebUI is a client, not part of the product; its image is large and would start on every development run on an 18 GB machine; and a separate compose file shows exactly how a real team connects a client (base URL + key), which is what the product needs to prove. It also keeps Open WebUI's own state (users, chats) out of the AppHost's lifecycle.
@@ -99,6 +100,17 @@ Status: planned, not started. New ADR at the start of the step.
 - Impact: `BudgetStore` (all three statements), `PriceList`, `GatewayOptionsValidator`, the handler, the 400 pre-check (estimate over the limit), CLI arguments, `/admin/tenants`, Console (Tenants, Playground, budget bars), `scripts/seed-console.sh`, `scripts/demo.sh`.
 - Test risk: ~8 .NET test files + `Infrastructure/BudgetGateway`, 6 Console files, 3 scripts. Criteria 7, 8, 9 and 12b change unit. Criterion 8 (concurrency) must compute the exact fit with the app's own cost function.
 
+## B0 — Provider error messages don't reach the client as they are
+
+Status: planned, not started. Added 2026-12-26 after the Open WebUI trial; it must be done before B.
+
+- Today: a provider 4xx that means "the request itself is invalid" is passed through with the provider's body unchanged (SPEC §5.1, §5.5). In the trial Groq's `413 Request too large` reached the chat window with **the operator's Groq organization id and a billing link** in its message. A key holder should learn neither: they get a key and a base URL, not a view of the operator's provider account (SPEC §0).
+- Change: the provider's status code still goes to the client, but the body is Weir's own message in the OpenAI error shape. What may be kept from the provider's error (e.g. `code`, `param`, which help a client fix its request) is an allow-list, decided at the start of the step; free text from the provider is never on it.
+- The operator still needs the provider's reason. Upstream bodies are never logged today because they can echo request content (SPEC §5.6), so the step also decides what, if anything, is recorded (e.g. the provider's `code` only).
+- Separate from the Kestrel `BadHttpRequestException` mapping in E: that one is about requests Weir can't read, this one about answers it passes on.
+- Test: a fake provider answers 413 with an organization id and a link in the message → the client's body contains neither, the status is still 413, the secondary isn't called, the reservation is released.
+- Touches: `UpstreamResult`, SPEC §5.1 (error table), §5.5, criterion 14.
+
 ## B — Key management
 
 Status: planned, not started. New ADR at the start of the step.
@@ -131,6 +143,10 @@ Status: planned, not started.
 - Secrets: `scripts/install.sh` writes a `.env` with a random database password and admin key (`chmod 600`); the operator adds provider keys there. The repository never contains it.
 - Published on `127.0.0.1` by default; exposing it on a network is the operator's explicit choice, documented with its consequences.
 - Also in this step (open questions in PROGRESS.md): a Kestrel `BadHttpRequestException` other than 408 → 400 `invalid_request` instead of 500; a partial index for `/admin/requests?outcome=<code>` (`(id) WHERE error_code IS NOT NULL`); `HostOptions.ShutdownTimeout` ≥ 65 s; readiness that tolerates a slow database.
+
+## Known and accepted for now
+
+- **Tool definitions are over-reserved about 5 times** (Open WebUI trial, 2026-12-26). `tools` count by their UTF-8 bytes (SPEC §5.4), so a chat with Open WebUI's built-in tools reserved ~41,900 tokens where Groq counted 8,504. Owner's decision (2026-12-26): it stays, because it errs in the safe direction: the limit holds, and settlement gives the difference back. The price is that a tenant with a small daily limit gets 400 for every chat with tools. Option when it hurts: count the JSON with the tokenizer, like text.
 
 ## Cancelled (2026-12-26)
 

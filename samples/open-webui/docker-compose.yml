@@ -1,0 +1,31 @@
+# Open WebUI as a real client of a locally running Weir (docs/ROADMAP.md, step A3).
+#
+#   1. Start Weir:         dotnet run --project src/Weir.AppHost      (gateway on http://localhost:5080)
+#   2. Start Open WebUI:   docker compose -f samples/open-webui/docker-compose.yml up -d
+#   3. Open http://localhost:3000, create the admin account, enter a Weir tenant key in the
+#      connection settings and turn streaming off: samples/open-webui/README.md.
+#
+# The Weir key is entered by hand in Open WebUI and never written to this file. Open WebUI keeps it, and the chats,
+# in its own volume (open-webui-data): that is the client's data, not Weir's.
+name: weir-open-webui
+
+services:
+  open-webui:
+    # Pinned: a new Open WebUI release can change what it sends. Check the release notes before raising it.
+    image: ghcr.io/open-webui/open-webui:v0.14.3
+    ports:
+      # Loopback only: the chats and the key stay on this machine unless you publish the port on purpose.
+      - "127.0.0.1:3000:8080"
+    environment:
+      # Weir's /v1 on the host. Only read on the first start; after that, Open WebUI's own settings win.
+      OPENAI_API_BASE_URL: "http://host.docker.internal:5080/v1"
+      # No Ollama on this setup: every model comes from Weir.
+      ENABLE_OLLAMA_API: "false"
+    extra_hosts:
+      # Docker Desktop resolves host.docker.internal by itself; on Linux this line makes it point to the host.
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - open-webui-data:/app/backend/data
+
+volumes:
+  open-webui-data:

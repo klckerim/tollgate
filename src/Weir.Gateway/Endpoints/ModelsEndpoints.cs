@@ -35,6 +35,12 @@ public static class ModelsEndpoints
     {
         public string Object => "model";
 
+        /// <summary>
+        /// OpenAI's Model object carries its creation time in Unix seconds, and strict clients expect it. An alias has
+        /// no creation date, so it is a fixed 0 ("unknown"), the same on every restart (SPEC §5.1).
+        /// </summary>
+        public long Created => 0;
+
         [JsonPropertyName("owned_by")]
         public string OwnedBy => "weir";
     }
