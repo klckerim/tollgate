@@ -6,13 +6,15 @@ Read these before working:
 - `SPEC.md` — what to build, scope per milestone, acceptance criteria. **Source of truth.**
 - `docs/adr/` — decisions already made. Don't contradict them silently.
 - `PROGRESS.md` — where the last session stopped.
+- `docs/ROADMAP.md` — the planned product steps (A–E) and their design, in order.
 
 ## How we work
 - Talk to me in Turkish. Code, comments, commit messages and docs: English.
-- Small steps. One step = one coherent change that builds, passes all tests and is committed. Follow the build order in SPEC §10 unless I say otherwise.
+- Small steps. One step = one coherent change that builds, passes all tests and is committed. Follow the order in `docs/ROADMAP.md` unless I say otherwise.
 - Before starting a step, tell me in 2–3 lines what you'll change and how you'll test it.
 - If the SPEC is ambiguous, or a change would deviate from the SPEC or an ADR: stop and ask, or propose a new ADR in `docs/adr/`. Never change scope silently.
 - After each step: `scripts/verify.sh full` green → commit → push. Stop and ask only for decisions that deviate from SPEC/ADR, new packages, or anything irreversible.
+- **A step is done only when all three hold:** `scripts/verify.sh full` is green, I have tried it myself in a real client or in the UI, and I have approved it. Until I approve, the step is not done and you don't start the next one: finish the current step, tell me how to try it, and stop.
 - Merging into `main` happens only at the end of a step, and only when I decide. Never open or merge a PR into `main` on your own.
 - After each step, append 3–5 bullets to `.notes/interview-notes.md` (decision, rejected alternative, trade-off, likely interview question). `.notes/` is personal and gitignored: never commit it.
 - At the end of a session, or when I say "wrap up": update `PROGRESS.md` (done / in progress / next step / open questions) and commit.
@@ -92,6 +94,7 @@ Read these before working:
 - Unit tests for pure logic: estimator, key hashing, pricing, the fallback decision table.
 
 ## Definition of done (every step)
+- I have tried the step in a real client or the UI and approved it (see "How we work"). Green checks alone don't finish a step.
 - `dotnet build` with zero warnings, `dotnet test` green, `dotnet format` clean.
 - Never commit while `scripts/verify.sh full` is red, even when the failing test looks unrelated to the change: stop and ask.
 - A commit that changes only documentation (Markdown, no code, config or scripts) may skip the local `verify.sh`; CI runs it on push.

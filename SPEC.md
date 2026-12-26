@@ -2,9 +2,35 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.37 · Owner: Kerim · Last updated: 2026-12-24
+Status: Draft v0.38 · Owner: Kerim · Last updated: 2026-12-26
 
 ---
+
+## 0. Product
+
+> **Weir: a self-hosted, OpenAI-compatible LLM gateway for small teams that never goes over its spending limit.**
+
+Direction changed on 2026-12-26: Weir is a product that real clients use, not a demo. There is no deploy target for now; the goal is a gateway that runs locally (and later on a team's own machine) with real clients such as Open WebUI, editors and scripts pointed at it. Sections 1–14 describe what exists; where they still speak of demos, a public deploy or a daily *token* budget, this section says where the product is headed, and [`docs/ROADMAP.md`](docs/ROADMAP.md) holds the planned steps and their design.
+
+### Who it is for
+- A small team (roughly 2–20 people, a handful of internal apps) that pays for LLM APIs out of one provider account and wants a hard cap per person or app, without adopting a platform.
+- One **operator** (the person who holds the admin key) runs it. Everyone else is a **key holder**: they get a key and a base URL and never see the Console.
+- Self-hosted: one gateway, one PostgreSQL, one Console, on the team's own machine. No SaaS, no telemetry leaves the machine unless the operator configures an OTLP endpoint.
+
+### What "never goes over its spending limit" means
+- Every request **reserves** its worst-case cost before it goes upstream and is refused if that reservation doesn't fit (§5.4). Concurrent requests can't jointly overspend (criterion 8).
+- The limit is meant to be **money** (USD, per day or month), not tokens: a token limit means a different amount of money for every model. Today the budget is still a daily token budget (§5.4); moving it to integer micro-USD is planned (roadmap step C2).
+- Today a response can still use more than its reservation when the client sends no completion limit (§12 "Budget overrun is possible"). Closing that gap (capping the completion upstream, §13) is roadmap step C1, the next one after the Open WebUI trial; until then the claim holds only for requests that send `max_completion_tokens` / `max_tokens`.
+- When Weir can't meter, it refuses: database unreachable → 503, nothing goes upstream unmetered (§5.1, §5.2).
+
+### The operator's workflow
+1. **Issue a key**: in the Console, create a key with a name, a spending limit, an RPM limit and the model aliases it may use. The key is shown once.
+2. **Connect**: the key holder enters the base URL and the key in their client (for example Open WebUI's connection settings). No key ever sits in a file of this repository.
+3. **Watch**: the Console's overview shows today's and this month's spend, the keys that spend the most, the error rate and which provider is serving traffic; every request is one row with its trace.
+4. **Intervene**: change a key's limit or aliases, deactivate it (effective at once), or test it from the Console.
+
+### Out of scope
+Teams, organizations or nested budgets; SSO or any login besides the one admin key; guardrails or content filtering; response caching; alerts and notifications; automatic key rotation (manual rotation with overlapping keys is in scope); a public demo or hosted offering.
 
 ## 1. Problem
 
@@ -37,7 +63,7 @@ The honest answer, because an interviewer will ask:
 
 - In a company, adopting an existing gateway (LiteLLM, Azure API Management's `llm-token-limit` policy, a hosted AI gateway) is usually the right call.
 - This project exists to **own the mechanics I want to be able to defend**: concurrent budget enforcement, fallback and circuit breaking, cost accounting, observability — in a codebase small enough to read in one sitting.
-- It is meant to be real infrastructure: my own apps will route their LLM calls through it, and a public demo key (v1) lets anyone try it.
+- It is meant to be real infrastructure: a product a small team runs itself and points its real clients at (§0). There is no public demo key (cancelled 2026-12-26).
 
 ## 4. Scope
 
@@ -50,7 +76,7 @@ In:
 - Per-IP request limit in front of authentication, with the client IP taken from forwarded headers only behind an explicitly trusted proxy
 - Model aliases with ordered fallback targets, per-provider circuit breaker
 - Usage log, OpenTelemetry traces and metrics
-- MockProvider app (local runs; deployed for demos in v1)
+- MockProvider app (local runs, demos and k6; never deployed — the public deploy was cancelled on 2026-12-26)
 - Tests, CI, deploy to Azure Container Apps with at least one real provider
 
 Explicitly out:
@@ -65,9 +91,9 @@ Explicitly out:
 ### v1 — "you can see it work"
 - Streaming (SSE) with usage taken from the final chunk (`stream_options.include_usage`)
 - Dashboard charts on top of the Console (§14): cost per tenant over time, p95 latency, fallback count
-- Public demo page: demo key with a tiny budget + **chaos button** that switches the deployed MockProvider into failure mode, so fallback is visible live
+- ~~Public demo page: demo key with a tiny budget + chaos button that switches the deployed MockProvider into failure mode~~ — **cancelled 2026-12-26** (§0: Weir is a self-hosted product, not a demo). With it, the MockProvider hardening that was planned before a public deploy (capped `hang` / `slow`, connection limits, a key on its `/v1`, a rate-limited `/_control`) is cancelled too: MockProvider stays a local tool for runs, demos and k6, and is never deployed (§5.8). Chaos stays a Development-only operator tool (§14).
 - k6 load-test results published in the README
-- Infrastructure as code (Bicep); migrations run by the pipeline instead of at startup
+- ~~Infrastructure as code (Bicep)~~ — **dropped 2026-12-26**: there is no deploy target (ADR-0005, deferred), so there is nothing to describe as code. The install path is a `docker compose` file (gateway + PostgreSQL + Console). Migrations keep running at startup, which is safe with the single replica that file runs; revisit only if a deploy target with several replicas comes back.
 - Usage-log retention job
 
 ### v2 — maybe
@@ -342,7 +368,7 @@ Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_
 A small ASP.NET Core app exposing an OpenAI-compatible `/v1/chat/completions`.
 - Deterministic response body and `usage`.
 - Mode switchable at runtime: `POST /_control/mode` with `ok | rate_limited | server_error | slow | hang`, protected by a control token.
-- Used for local runs and k6 in v0, and deployed for the demo chaos button in v1. **Not** used by integration tests (they use in-process fakes, see CLAUDE.md).
+- Used for local runs, demos and k6. Never deployed: the public chaos demo and the hardening it needed were cancelled on 2026-12-26 (§4). **Not** used by integration tests (they use in-process fakes, see CLAUDE.md).
 
 ## 6. Non-functional requirements
 - Gateway overhead (excluding upstream time): p95 < 30 ms, measured locally with k6 against MockProvider (§5.8) — measured, not assumed. The deployed figure depends on database latency (same region as the app, §9) and is reported, not promised.
@@ -419,7 +445,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 
 ## 9. Deployment (v0)
 
-> **v0.13: Azure is out (owner's decision, 2026-12-23).** The deploy target is fixed at the deploy step, which is now the last step of the roadmap (after the local acceptance demo and the Weir Console). Candidate: Render free web service + Neon free Postgres, both in Frankfurt — [ADR-0005](docs/adr/0005-deploy-target-render-and-neon.md), Proposed. Until it is accepted, the Azure-specific items below and in §4, §5.3, §5.7, §6 and criterion 18 (Container Apps, OIDC, the Azure budget alert, Application Insights) are not built; the platform-independent requirements (one replica, same-region database, shutdown grace ≥ 65 s, probes that tolerate a cold database, forwarded-headers check) still apply to whichever target is chosen.
+> **v0.13: Azure is out (owner's decision, 2026-12-23).** The deploy target is fixed at the deploy step, which is now the last step of the roadmap (after the local acceptance demo and the Weir Console). Candidate: Render free web service + Neon free Postgres, both in Frankfurt — [ADR-0005](docs/adr/0005-deploy-target-render-and-neon.md), **Deferred** since 2026-12-26: there is no deploy for now (§0), and the install path is `docker compose` on the team's own machine. Until it is accepted, the Azure-specific items below and in §4, §5.3, §5.7, §6 and criterion 18 (Container Apps, OIDC, the Azure budget alert, Application Insights) are not built; the platform-independent requirements (one replica, same-region database, shutdown grace ≥ 65 s, probes that tolerate a cold database, forwarded-headers check) still apply to whichever target is chosen.
 
 - Docker multi-stage image → GitHub Container Registry. The package must be **public** so Container Apps can pull without credentials; check its visibility after the first push.
 - Azure Container Apps, Consumption plan, min replicas 0, **max replicas 1** (in-memory rate limiter and tenant cache). Liveness probe `/health/live`, readiness probe `/health/ready`.
@@ -496,7 +522,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 Why: the local demo (`scripts/demo.sh`) showed that matching terminal output, traces and metrics by hand is slow. The Console puts every request on one row, with its trace one click away, and lets an operator drive the gateway (Playground, chaos) from the same screen. Target: about one week, after v0 and before deploy (step 10). Decision record: ADR-0006.
 
 ### 14.1 What it is — and isn't
-- An **operator-only tool**. Locally it runs under the AppHost; after deploy, too, it is open only to the operator who holds the admin key. It is **not** the public demo page: the public demo (a demo key with a tiny budget + a chaos button for visitors, §4 v1) is a separate v1 topic and does not reuse the admin key.
+- An **operator-only tool**. Locally it runs under the AppHost; after deploy, too, it is open only to the operator who holds the admin key. There is no public demo page (cancelled 2026-12-26, §4).
 - How `/admin/*` is protected in production — an IP limiter, a network restriction (internal-only ingress / allow-list), or switched off entirely (`Weir:Admin:ApiKey` unset) — is **decided at the deploy step**. Until then the only production rule is that the admin key is unset by default, so `/admin/*` doesn't exist.
 - Out of scope: tenant management from the UI (create / deactivate stays in the CLI, §5.2), charts and history (v1), authentication beyond one shared admin key, streaming.
 
