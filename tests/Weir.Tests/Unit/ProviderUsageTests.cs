@@ -59,7 +59,7 @@ public sealed class ProviderUsageTests
     [InlineData("""{"choices":[{"a":1,"a":2}],"usage":{"prompt_tokens":10,"completion_tokens":5}}""")]
     public void Missing_or_invalid_usage_in_a_json_object_is_null(string body)
     {
-        Assert.True(ProviderUsage.TryRead(Encoding.UTF8.GetBytes(body), out var usage));
+        Assert.True(ProviderUsage.TryRead(Encoding.UTF8.GetBytes(body), out var usage, out _));
         Assert.Null(usage);
     }
 
@@ -76,7 +76,7 @@ public sealed class ProviderUsageTests
     [InlineData("")]
     public void Body_that_is_not_a_json_object_is_refused(string body)
     {
-        Assert.False(ProviderUsage.TryRead(Encoding.UTF8.GetBytes(body), out var usage));
+        Assert.False(ProviderUsage.TryRead(Encoding.UTF8.GetBytes(body), out var usage, out _));
         Assert.Null(usage);
     }
 
@@ -85,7 +85,7 @@ public sealed class ProviderUsageTests
     {
         var body = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes("""{"usage":{"prompt_tokens":10,"completion_tokens":5}}""")).ToArray();
 
-        Assert.True(ProviderUsage.TryRead(body, out var usage));
+        Assert.True(ProviderUsage.TryRead(body, out var usage, out _));
         Assert.Equal(new BilledTokens(10, 5), usage);
     }
 
@@ -100,7 +100,33 @@ public sealed class ProviderUsageTests
 
     private static BilledTokens? Read(string body)
     {
-        Assert.True(ProviderUsage.TryRead(Encoding.UTF8.GetBytes(body), out var usage));
+        Assert.True(ProviderUsage.TryRead(Encoding.UTF8.GetBytes(body), out var usage, out _));
         return usage;
+    }
+
+    [Theory]
+    [InlineData("\\ud800", null)]
+    [InlineData("st\\u006fp", "stop")]
+    public void Escaped_finish_reason_never_throws(string reason, string? expected)
+    {
+        // The provider has billed by now: an exception here would turn its answer into a 500.
+        var body = $$$"""{"usage":{"prompt_tokens":10,"completion_tokens":5},"choices":[{"finish_reason":"{{{reason}}}"}]}""";
+
+        Assert.True(ProviderUsage.TryRead(Encoding.UTF8.GetBytes(body), out var usage, out var finishReason));
+
+        Assert.Equal(new BilledTokens(10, 5), usage);
+        Assert.Equal(expected, finishReason);
+    }
+
+    [Theory]
+    [InlineData("""{"\ud800":1,"usage":{"prompt_tokens":10,"completion_tokens":5},"choices":[{"finish_reason":"stop"}]}""")]
+    [InlineData("""{"usage":{"prompt_tokens":10,"completion_tokens":5},"choices":[{"finish_reason":"stop","\udc00":1}]}""")]
+    public void Property_name_that_is_not_text_leaves_the_usage_unknown(string body)
+    {
+        // Like a duplicate key: still an answer, but whether a key appears twice can't be told, so nothing in it is trusted.
+        Assert.True(ProviderUsage.TryRead(Encoding.UTF8.GetBytes(body), out var usage, out var finishReason));
+
+        Assert.Null(usage);
+        Assert.Null(finishReason);
     }
 }

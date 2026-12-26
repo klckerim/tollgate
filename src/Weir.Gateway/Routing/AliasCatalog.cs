@@ -23,5 +23,5 @@ public sealed class AliasCatalog(IOptions<GatewayOptions> options)
         _aliases.TryGetValue(alias, out targets!);
 
     /// <summary>The completion limit of a request to <paramref name="alias"/> that has none of its own (ADR-0008).</summary>
-    public long CompletionCap(string alias) => _caps.Aliases.TryGetValue(alias, out var cap) ? cap : _caps.Default;
+    public long CompletionCap(string alias) => _caps.For(alias);
 }

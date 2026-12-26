@@ -12,8 +12,15 @@ namespace Weir.Gateway.Budget;
 /// </remarks>
 /// <param name="MaxTokens"><c>max_completion_tokens</c> ?? <c>max_tokens</c>; <see langword="null"/> when neither is set.</param>
 /// <param name="Choices"><c>n</c>, the number of completions; 1 when not set.</param>
-public readonly record struct CompletionLimits(long? MaxTokens, long Choices)
+/// <param name="Field">
+/// The field that holds <paramref name="MaxTokens"/>, for messages: a client that uses <c>max_tokens</c> must not be told to
+/// add the other one, because Gemini refuses a request with both.
+/// </param>
+public readonly record struct CompletionLimits(long? MaxTokens, long Choices, string Field = CompletionLimits.NewField)
 {
+    private const string NewField = "max_completion_tokens";
+    private const string OldField = "max_tokens";
+
     /// <summary>
     /// Reads the limits. Each field may be absent or <see langword="null"/>; otherwise it must be a positive integer
     /// (a JSON number without fraction or exponent that fits a 64-bit integer).
@@ -24,14 +31,17 @@ public readonly record struct CompletionLimits(long? MaxTokens, long Choices)
         limits = default;
 
         // Both are checked even when max_completion_tokens wins: the provider sees both.
-        if (!TryReadPositive(body, "max_completion_tokens", out var maxCompletionTokens, out error)
-            || !TryReadPositive(body, "max_tokens", out var maxTokens, out error)
+        if (!TryReadPositive(body, NewField, out var maxCompletionTokens, out error)
+            || !TryReadPositive(body, OldField, out var maxTokens, out error)
             || !TryReadPositive(body, "n", out var choices, out error))
         {
             return false;
         }
 
-        limits = new CompletionLimits(maxCompletionTokens ?? maxTokens, choices ?? 1);
+        limits = new CompletionLimits(
+            maxCompletionTokens ?? maxTokens,
+            choices ?? 1,
+            maxCompletionTokens is null && maxTokens is not null ? OldField : NewField);
         return true;
     }
 
@@ -57,8 +67,8 @@ public readonly record struct CompletionLimits(long? MaxTokens, long Choices)
         }
 
         // A null one: Gemini refuses a request that has both fields.
-        body.Remove("max_tokens");
-        body["max_completion_tokens"] = cap;
+        body.Remove(OldField);
+        body[NewField] = cap;
         return true;
     }
 

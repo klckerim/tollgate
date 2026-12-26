@@ -69,7 +69,7 @@ Two things about the metric pages:
 | 2. `fast` → Groq | 200 | Trace | `postgresql` (reserve) → `HTTP POST 200` to `api.groq.com:443` → `postgresql` (settle + log row in one statement). On a cold connection the HTTP span has `HTTP wait_for_connection` / `connection_setup` / `DNS lookup` children (Development only). |
 | | | `weir.upstream.duration` · `weir.provider` = `primary`, `weir.model` = `openai/gpt-oss-20b` | A point without `error.type`. |
 | | | `weir.cost.usd` · `weir.tenant` = `demo-…-main`, `weir.provider` = `primary` | The cost also in the log row. |
-| | | `request_log` | 200, `fast`, `primary`, the provider's prompt / completion tokens, `estimate` ≈ 510, `cost_usd`, `attempts` 1. Headers: `x-weir-provider: primary`, `x-weir-model`, `x-weir-attempts: 1`, `x-weir-budget-remaining`. |
+| | | `request_log` | 200, `fast`, `primary`, the provider's prompt / completion tokens, `estimate` ≈ 626, `cost_usd`, `attempts` 1. Headers: `x-weir-provider: primary`, `x-weir-model`, `x-weir-attempts: 1`, `x-weir-budget-remaining`. |
 | 3. Invalid key | 401 `invalid_api_key` | Trace | `GET /v1/models` with one `postgresql` span: the lookup of a well-formed key that was never issued. |
 | | | `weir.requests` · `weir.outcome` = `invalid_api_key` | +1 with `weir.tenant` (Empty). |
 | | | `request_log` | No row (no tenant). |
@@ -83,9 +83,9 @@ Two things about the metric pages:
 | 6. Rate limit | 200, 200, then 429 `rate_limited` | Trace (of the 429) | The server span alone: refused by the tenant limiter before the body was read (tenant from the cache). |
 | | | `weir.requests` · `weir.outcome` = `rate_limited`, `weir.tenant` = `demo-…-rpm` | +1. |
 | | | `request_log` | No row for the 429 (two rows for the 200s). `Retry-After` on the response. |
-| 7. Budget | 200, then 429 `budget_exceeded` | Trace (of the 429) | Two `postgresql` spans: the refused reserve, then the log insert. No HTTP span. |
+| 7. Budget | 200, then 429 `budget_exceeded` | Trace (of the 429) | Three `postgresql` spans: the refused reserve, the read of what is left (for the message), then the log insert. No HTTP span. |
 | | | `weir.requests` · `weir.outcome` = `budget_exceeded`, `weir.tenant` = `demo-…-budget` | +1. |
-| | | `request_log` | 429, `budget_exceeded`, `estimate` = the measured estimate (501), `attempts` 0. `Retry-After` = seconds to UTC midnight. |
+| | | `request_log` | 429, `budget_exceeded`, `estimate` = the measured estimate (610), `attempts` 0. `Retry-After` = seconds to UTC midnight. The message names what the request needs and what is left. |
 | 8. Hostile bodies | 400 `invalid_request` (twice) | Trace (each) | One `postgresql` span (the log insert); no reserve, no HTTP span: refused before the JSON tree is built. |
 | | | `weir.requests` · `weir.outcome` = `invalid_request` | +2. |
 | | | `request_log` | Two rows, 400, `invalid_request`, no alias. Messages: "nested deeper than 64 levels" (80 levels, 13 KB) and "more than 100000 JSON values" (200 KB). |

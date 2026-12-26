@@ -93,6 +93,11 @@ namespace Weir.Gateway.Data.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("fallback_used");
 
+                    b.Property<string>("FinishReason")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("finish_reason");
+
                     b.Property<int>("LatencyMs")
                         .HasColumnType("integer")
                         .HasColumnName("latency_ms");

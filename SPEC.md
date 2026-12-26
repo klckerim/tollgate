@@ -2,7 +2,7 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.39 · Owner: Kerim · Last updated: 2026-12-26
+Status: Draft v0.40 · Owner: Kerim · Last updated: 2026-12-26
 
 ---
 
@@ -23,6 +23,7 @@ Direction changed on 2026-12-26: Weir is a product that real clients use, not a 
 - **The prompt part is a measured margin, not a proof.** Weir counts the prompt with its own tokenizer and adds a margin for what the providers count differently. All 70 kinds of text measured on 2026-12-26 fit; rare languages and text crafted against the margin don't (ADR-0008).
 - **What can't be estimated isn't sent.** Images, audio, files, tools the provider runs itself, and any field Weir doesn't know → 400 (§5.1).
 - **If a request still costs more than it reserved**, the surplus is counted at settlement and can push the day over its limit. At worst by the sum of (real cost − reservation) over the requests running at that moment: if prompts cost 20 % more than reserved, a 200,000 limit ends at 240,000 at most, and only when all of it was held by prompts (§12). From then on every request gets `429 budget_exceeded` until 00:00 UTC. The surplus isn't carried into the next day.
+- **A deviation is visible**: `weir.budget.overruns` counts each settlement above its reservation, and each prompt above its share of it even when unused completion made up for the difference, with the provider and model (§5.7).
 - The limit is meant to be **money** (USD, per day or month), not tokens: a token limit means a different amount of money for every model. Today the budget is still a daily token budget (§5.4); moving it to integer micro-USD is planned (roadmap step C2).
 - When Weir can't meter, it refuses: database unreachable → 503, nothing goes upstream unmetered (§5.1, §5.2).
 
@@ -146,7 +147,7 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 
 | Status | `type` | `code` | When |
 |---|---|---|---|
-| 400 | `invalid_request_error` | `invalid_request` | Malformed JSON (including a string with an unpaired surrogate escape such as `\ud800`, which can be neither counted nor forwarded), more than `MaxRequestJsonValues` JSON values or nesting deeper than `MaxRequestJsonDepth`, missing `model` or `messages`, a field, content part or tool whose token cost can't be estimated (§5.1), an invalid `max_completion_tokens` / `max_tokens` / `n`, or a single request whose estimate exceeds the tenant's whole daily limit |
+| 400 | `invalid_request_error` | `invalid_request` | Malformed JSON (including a string with an unpaired surrogate escape such as `\ud800`, which can be neither counted nor forwarded), more than `MaxRequestJsonValues` JSON values or nesting deeper than `MaxRequestJsonDepth`, missing `model` or `messages`, a field, content part or tool whose token cost can't be estimated (§5.1), an invalid `max_completion_tokens` / `max_tokens` / `n`, or a single request whose estimate exceeds the tenant's whole daily limit (the message says what it needs, prompt and completion apart, and the limit) |
 | 400 | `invalid_request_error` | `stream_not_supported` | `stream: true` (v0) |
 | 401 | `authentication_error` | `invalid_api_key` | Missing, unknown or inactive key |
 | 403 | `permission_error` | `model_not_allowed` | Alias exists but is not allowed for this tenant |
@@ -154,7 +155,7 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 | 408 | `invalid_request_error` | `request_timeout` | The request body wasn't received within `Timeouts.BodyReadSeconds`, or arrived slower than `Timeouts.MinRequestBodyBytesPerSecond` (Kestrel's minimum rate) (§5.3). Sent with `Connection: close`; logged like a 413 |
 | 413 | `invalid_request_error` | `payload_too_large` | Body larger than `MaxRequestBodyBytes`. Only for the body size; an estimate over the daily limit stays 400. |
 | 429 | `rate_limit_error` | `rate_limited` | Tenant RPM exceeded, or the client IP's limit exceeded before authentication (§5.3) (with `Retry-After`) |
-| 429 | `rate_limit_error` | `budget_exceeded` | Daily token budget would be exceeded (with `Retry-After` until next UTC midnight) |
+| 429 | `rate_limit_error` | `budget_exceeded` | Daily token budget would be exceeded (with `Retry-After` until next UTC midnight). The message says what the request needs, how much of today's limit is left, and whether a smaller completion limit can help (named by the field the client uses): `This request needs up to 4,206 tokens (110 prompt + 4,096 completion) and 1,042 of today's 50,000 are left. Send a smaller max_completion_tokens, or try again after 00:00 UTC.` |
 | 500 | `api_error` | `internal_error` | Unhandled error inside Weir; any reservation is released, or settled at the estimate if a request body was already sent upstream (§5.4, ADR-0003) |
 | 502 | `api_error` | `upstream_unavailable` | All attempted targets failed (including a mix of failed and circuit-skipped targets), or the overall deadline expired |
 | 502 | `api_error` | `upstream_invalid_response` | A provider returned 2xx with a body that isn't a JSON object. No fallback; the estimate is settled (§5.4) |
@@ -169,6 +170,7 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 - Tenant fields: `name`, `daily_token_limit`, `rpm_limit`, `allowed_aliases`, `is_active`.
 - v0: tenants are managed with CLI commands in the gateway project, e.g. `dotnet run --project src/Weir.Gateway -- tenants create --name demo --daily-limit 200000 --rpm 60 --aliases fast`, plus `tenants deactivate --name <name>` and `tenants list`. They use the configured connection string. No admin API.
   - `create` validates the aliases against configuration and prints the key once, to standard output only — never through the logger.
+  - `create` warns on standard error when the daily limit can't hold one request without a completion limit (highest cap of its aliases + the least a prompt reserves, §5.4): every such request would get a 400. The tenant is created anyway, exit code 0: a client that sends its own small limit works.
   - The CLI does not run migrations; against a database without the schema it fails with a clear error.
 - Valid tenant lookups are cached in memory for 60 s, so a deactivated key can keep working for up to 60 s.
 - Unknown keys are cached negatively in a **separate**, size-limited `MemoryCache` (`SizeLimit`, default 10,000 entries) with a short TTL (default 10 s), keyed by the key's hash, never the key itself. It is separate so a flood of bad keys can't evict valid tenants. Beyond the size limit, lookups go to the database. An unbounded negative cache would be a memory DoS vector (§12). Both limits come from configuration.
@@ -240,12 +242,13 @@ Day = UTC calendar day. Table: `daily_usage(tenant_id, day, used_tokens, reserve
    ```
    The sum is compared as `numeric` so it can't overflow `bigint` (a limit and an estimate can each be near its maximum). Settle saturates `used_tokens` the same way. Rationale and rejected alternatives: ADR-0002.
    1 row affected (inserted or updated) → continue. 0 rows → `429 budget_exceeded`; no upstream call is made.
+   For the 429's message Weir then reads what is left in a query of its own, so the reserve stays one statement with a yes or no. The number is a snapshot: if other requests have freed enough in between, or the read fails, the message leaves it out and the refusal stands.
    After an attempt settled at the estimate (step 4), a fallback reserves the estimate again for the next target with the same statement. 0 rows there → `429 budget_exceeded` too, and the attempts already billed stay counted (ADR-0003).
    **The reservation remembers its `day`.** Settle and release always use that day, never "today" — a request reserved at 23:59:59 and finished at 00:00:01 must settle on the day it reserved.
 3. **Settle** on success: `reserved -= estimate`, `used += actual`, where, from the provider's `usage`:
    - actual = max(`total_tokens`, `prompt_tokens` + `completion_tokens`) when `total_tokens` is present, otherwise `prompt_tokens` + `completion_tokens`. Providers disagree on where thinking tokens go: Groq counts them in `completion_tokens` (and in `completion_tokens_details.reasoning_tokens`), Gemini's OpenAI-compatible endpoint only in `total_tokens` (smoke test 2026-12-21, `docs/pricing-sources.md`). Both bill them as output. The rule errs toward over-counting rather than under-counting.
    - Output tokens (logged as `completion_tokens`, priced at `OutputPer1M`) = actual − `prompt_tokens`, so thinking tokens are counted and priced as output; input tokens = `prompt_tokens`.
-   - A field that is missing, not a non-negative integer, or a `usage` that isn't an object counts as missing `usage`: use the estimate and log `usage_estimated = true`.
+   - A field that is missing, not a non-negative integer, or a `usage` that isn't an object counts as missing `usage`: use the estimate and log `usage_estimated = true`. So does a body with a duplicate key or a key that isn't text (`"\ud800"`).
    A 2xx whose body isn't a JSON object is settled the same way (estimate, `usage_estimated = true`) and answered with `502 upstream_invalid_response`. The provider did the work and most likely billed it, so this errs toward over-counting, and there is no fallback (it could bill twice, §5.5).
 4. **Settle at the estimate or release** when no usable 2xx came back. **Principle: never under-count a call the provider may have billed** (ADR-0003). An attempt is *sent* once its request body has been handed to the transport in full.
    - **Release** (`reserved -= estimate`) only where billing is impossible: no upstream call was made (circuit open, client gone before the call, a rejection before it); the connection wasn't established or the body wasn't sent in full; or the provider answered with a 4xx (including 401, 403, 404, 408, 429), a 3xx or a 5xx — it said it didn't do the work.
@@ -350,7 +353,7 @@ Decision per attempt:
 - If the client disconnects, the upstream call is cancelled. If its body was already sent, the attempt is settled at the estimate; otherwise the reservation is released. Either way with `CancellationToken.None` (§5.4, ADR-0003), and the log row is 499 / `client_disconnected` (§5.6).
 
 ### 5.6 Usage log
-Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_code, prompt_tokens, completion_tokens, estimated_tokens, usage_estimated, cost_usd (numeric, nullable), latency_ms, attempts, fallback_used, created_at, trace_id` (`varchar(32)`, nullable for rows written before v0.25; the `x-weir-request-id` of the response, §5.1).
+Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_code, prompt_tokens, completion_tokens, estimated_tokens, usage_estimated, cost_usd (numeric, nullable), latency_ms, attempts, fallback_used, created_at, trace_id, finish_reason`. `trace_id`: `varchar(32)`, nullable for rows written before v0.25; the `x-weir-request-id` of the response (§5.1). `finish_reason`: `varchar(16)`, nullable.
 
 - One row per chat-completion request from an authenticated tenant, including rejected ones (400, 403, 404, 413, 429 `budget_exceeded`, 5xx). No row for unauthenticated requests (401), rate-limited requests (429 `rate_limited`), requests refused by the concurrency limit (503 `server_overloaded`, §5.3) or `/v1/models`; those are counted in metrics only.
 - Never store prompt/completion content or any key.
@@ -358,6 +361,7 @@ Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_
 - A request whose client disconnected before Weir answered (while the reservation was made, or during the upstream call) is logged with `status_code` 499 and `error_code` `client_disconnected` (nginx's convention). Used only in the log: it is never returned to a client, there is nobody left to receive it.
 - `prompt_tokens` / `completion_tokens` are what the request **charged to the budget**: the billed tokens of every attempt added together (provider usage, or the estimate for an attempt settled at the estimate, ADR-0003). Both are null when nothing was charged (rejected before a reservation, or released). `usage_estimated` = at least part of that charge is Weir's estimate. Billing is read from these columns, never from `status_code`: a 429 `budget_exceeded` after a billed attempt (AC 12b) carries a charge, a released 502 doesn't.
 - `estimated_tokens` is the reservation estimate, recorded so the gap between estimate and actual usage can be measured (§12, §13). It is never a charge.
+- `finish_reason` says why a 2xx answer ended: `stop`, `length`, `tool_calls`, `content_filter` or `function_call`. With several choices, `length` if any was cut, otherwise the first known one. Null without a usable answer, for rows written before v0.40, and when the provider sent anything else (its own text is never stored). `length` means the answer hit the completion limit, the client's or the alias's cap (§5.1). Not in the admin API or the Console yet (§14.4).
 - Cost = `prompt_tokens` × `InputPer1M` + output tokens × `OutputPer1M` (output tokens = actual − `prompt_tokens`, §5.4), divided by 1,000,000, with the price from `Pricing` at request time.
 - Written in the same transaction as settle/release (§5.4), **before** the response is returned. This keeps tests deterministic and the `x-weir-budget-remaining` header accurate, at the cost of one database round trip per request (v1 may move it to a background channel if measurements justify it).
 - Requests rejected before a reservation is made get a plain insert. If that insert fails, the error is logged and the response is unchanged.
@@ -377,6 +381,10 @@ Table `request_log`: `id, tenant_id, alias, provider, model, status_code, error_
   - `weir.upstream.duration` (histogram, s): `weir.provider`, `weir.model`, plus `error.type` on failed attempts. Its values are the status code when it is 100–599 (otherwise `unknown`), or `timeout`, `connection_failed`, `cancelled` or `invalid_response`.
     - Recorded per attempt made; skipped targets are not attempts.
     - Buckets follow the GenAI conventions' recommendation, up to 60 s.
+  - `weir.finish_reasons` (counter): `weir.alias`, `weir.provider`, `weir.model`, `weir.finish_reason` (the §5.6 values, or `unknown`), `weir.completion_limit` = `alias_cap` | `client` (whose limit applied). One per 2xx answer. `length` with `alias_cap` means the cap cut an answer: if that happens often, the cap is too small.
+  - `weir.budget.overruns` (counter): `weir.provider`, `weir.model`, `weir.overrun` = `reservation` | `prompt`. At most one per settlement (§0, §12).
+    - `reservation`: the whole cost was above the reservation. The day may end over its limit.
+    - `prompt`: only the prompt was above its share, and unused completion made up for it. Nothing overran, but the margin is too small for this kind of text: the early warning to raise `PromptEstimate.TextFactor`.
   - `weir.settle.failures` (counter).
   - `weir.pricing.missing` (counter): `weir.provider`, `weir.model`. One per billed attempt on a model without a price (§6).
 - Tag values are only Weir's own: the tenant name, configured aliases, provider keys, model ids, and fixed outcome and reason sets. A client's or provider's text never becomes a tag.
@@ -410,9 +418,10 @@ Integration tests: WebApplicationFactory + Testcontainers PostgreSQL + in-proces
 **Budget and usage log**
 5. Valid request → 200, provider body unchanged, `x-weir-*` headers present, exactly one log row, `used_tokens` = actual usage, `reserved_tokens` back to 0.
 5b. **Request id:** every `/v1/*` response, errors included, carries `x-weir-request-id` = the trace id of the request span (an incoming `traceparent`'s trace id when one is sent); the request's log row has the same `trace_id`, on the settle, release and plain-insert paths. Health responses don't carry it.
-6. Budget exhausted → 429 `budget_exceeded` with `Retry-After`; the fake provider received no call.
-7. A single request whose estimate exceeds the daily limit → 400 `invalid_request`.
+6. Budget exhausted → 429 `budget_exceeded` with `Retry-After`; the fake provider received no call. The message names what the request needs and what is left, and suggests a smaller completion limit only when that can help.
+7. A single request whose estimate exceeds the daily limit → 400 `invalid_request`, with both numbers in the message.
 7b. **Completion cap:** a request without a completion limit reaches every target with `max_completion_tokens` = the alias's cap and without `max_tokens`, and reserves cap × `n`; a provider that writes as much as it is allowed to can't push `used_tokens` over the daily limit. A limit the client sends arrives unchanged, also above the cap, and is what is reserved. A cap ≤ 0 or for an unknown alias fails at startup.
+7c. **Cut answers and deviations are visible:** `finish_reason` is in the log row and in `weir.finish_reasons`, with whose limit applied; a provider's own text never is. A settlement above its reservation adds one to `weir.budget.overruns` (`reservation`), a prompt above its share that unused completion absorbed adds one too (`prompt`), anything else adds nothing. `tenants create` warns when the daily limit can't hold one request without a completion limit, and stdout still carries only the key.
 8. **Concurrency** (real PostgreSQL): the budget fits exactly N requests at the estimate (computed with the app's own estimator); the fake returns usage equal to the estimate; fire 10×N requests in parallel → exactly N succeed, the rest get 429 `budget_exceeded`, `used_tokens` = N × estimate, `reserved_tokens` = 0. The same holds when the burst is the day's first traffic and no `daily_usage` row exists yet.
 9. **Day rollover:** reserve before UTC midnight, finish after it (controlled with `TimeProvider`) → the reservation's day is settled; the new day's row is untouched.
 10. Provider response without `usage` → estimate used, `usage_estimated = true`. A 2xx whose body isn't a JSON object → 502 `upstream_invalid_response`, secondary **not** called, the estimate settled, `usage_estimated = true`.
@@ -522,7 +531,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 - **Counted but maybe not billed.** An attempt that was sent and then timed out, broke off or lost its client is settled at the estimate, because the provider may have billed it (ADR-0003). If the provider didn't bill it, the tenant has lost that budget. With fallback, a request can cost up to (number of targets) × estimate. An unreliable provider therefore uses up tenants' budgets; the circuit breaker limits how often.
 - **The prompt margin is measured, not proven.** A provider's tokenizer can split a text more finely than §5.4 assumes, or a provider can change its tokenizer or chat template. All 70 kinds of text measured on 2026-12-26 fit. On Gemini, Armenian cost about 1.16 times and Abkhaz about 2.05 times the text's share of the reservation, long runs of mixed punctuation up to 3.8 times and text crafted against the margin up to 6.7 times (ADR-0008); on Groq the text count is exact.
   - **Worst case:** a request is admitted only while used + reserved ≤ limit, so once a surplus has pushed the day over its limit, only requests already in flight can add to it. The overshoot is at most the sum of (real cost − reservation) over the requests in flight at the last admission. If prompts cost ρ times their reservation that is at most (ρ − 1) × the daily limit: 20 % too little on a 200,000 limit ends at 240,000 or less. `ConcurrencyLimit.MaxRequests` and the models' context windows bound it further.
-  - **Afterwards** the tenant gets `429 budget_exceeded` until 00:00 UTC. The surplus isn't carried over, so a systematic deviation repeats every day until `PromptEstimate.TextFactor` is raised.
+  - **Afterwards** the tenant gets `429 budget_exceeded` until 00:00 UTC. The surplus isn't carried over, so a systematic deviation repeats every day until `PromptEstimate.TextFactor` is raised. `weir.budget.overruns` counts every such settlement (§5.7).
 - **No images, audio or files.** Their cost can't be read from the request (pixels, seconds and pages, not bytes), so they are refused (§5.1). The same goes for provider-specific options until somebody has checked what they cost.
 - **A model that searches or runs tools on its own must not be put behind an alias.** Nothing in the request shows it, so §5.1 can't refuse it, and the results are billed as prompt.
 - **Broken 2xx bodies are counted at the estimate.** A 2xx whose body isn't a JSON object is answered with 502 and settled at the estimate; the provider most likely billed the real amount. There is no fallback, to avoid a second bill.

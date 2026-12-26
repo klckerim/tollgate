@@ -70,6 +70,8 @@ public sealed class CompletionCapOptions
 
     /// <summary>Alias → cap.</summary>
     public Dictionary<string, long> Aliases { get; set; } = new(StringComparer.Ordinal);
+
+    public long For(string alias) => Aliases.TryGetValue(alias, out var cap) ? cap : Default;
 }
 
 /// <summary>
@@ -86,6 +88,9 @@ public sealed class PromptEstimateOptions
 
     /// <summary>The template around each message, and around each earlier tool call in it.</summary>
     public long TokensPerMessage { get; set; } = 8;
+
+    /// <summary>The least any request reserves for its prompt: one empty message.</summary>
+    public long Minimum => TokensPerRequest + TokensPerMessage;
 }
 
 /// <summary>

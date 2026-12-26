@@ -46,4 +46,10 @@ public sealed class RequestLog
 
     /// <summary>The request's W3C trace id, also sent as <c>x-weir-request-id</c> (SPEC §5.1, §5.6).</summary>
     public string? TraceId { get; set; }
+
+    /// <summary>
+    /// Why the answer ended, one of <see cref="Usage.FinishReasons"/>' values: <c>length</c> means it was cut at the
+    /// completion limit (SPEC §5.6). Null without a usable answer, or when the provider said something else.
+    /// </summary>
+    public string? FinishReason { get; set; }
 }

@@ -48,10 +48,6 @@ public sealed partial class ChatCompletionHandler(
         StatusCodes.Status503ServiceUnavailable, "api_error", ErrorCode.UpstreamCircuitOpen,
         "Every provider for this model is temporarily unavailable. Try again later.");
 
-    private static readonly ApiError BudgetExceeded = new(
-        StatusCodes.Status429TooManyRequests, "rate_limit_error", ErrorCode.BudgetExceeded,
-        "This request would exceed the daily token budget. The budget resets at 00:00 UTC.");
-
     private static readonly ApiError BudgetStoreUnavailable = new(
         StatusCodes.Status503ServiceUnavailable, "api_error", ErrorCode.ServiceUnavailable,
         "The service is temporarily unavailable. Try again later.");
@@ -132,14 +128,16 @@ public sealed partial class ChatCompletionHandler(
 
         // From here on the body has a completion limit, and the reservation is computed from that body: the provider can't
         // bill more output than was reserved (ADR-0008).
-        CompletionLimits.ApplyCap(request.Body, aliases.CompletionCap(request.Model));
+        call.CapApplied = CompletionLimits.ApplyCap(request.Body, aliases.CompletionCap(request.Model));
+        CompletionLimits.TryRead(request.Body, out var limits, out _);
+        call.Limits = limits;
         var estimate = estimator.Estimate(request.Body);
         call.Estimate = estimate.Total;
         if (estimate.Total > tenant.DailyTokenLimit)
         {
             // It can never fit, so a 429 with Retry-After would mislead (SPEC §5.4 step 1). The reserve checks again.
-            return await RejectAsync(call, ApiError.InvalidRequest(
-                $"The request needs an estimated {estimate.Total} tokens, more than the daily limit of {tenant.DailyTokenLimit}."));
+            return await RejectAsync(
+                call, ApiError.InvalidRequest(BudgetMessages.OverDailyLimit(estimate, limits, tenant.DailyTokenLimit)));
         }
 
         Reservation? reservation;
@@ -163,7 +161,7 @@ public sealed partial class ChatCompletionHandler(
 
         if (reservation is null)
         {
-            return await RejectOverBudgetAsync(context, call);
+            return await RejectOverBudgetAsync(context, call, estimate);
         }
 
         return await ForwardAsync(context, call, request, targets, estimate, reservation);
@@ -235,7 +233,7 @@ public sealed partial class ChatCompletionHandler(
 
                 if (held is null)
                 {
-                    var (again, rejected) = await ReserveAgainAsync(context, call, estimate.Total);
+                    var (again, rejected) = await ReserveAgainAsync(context, call, estimate);
                     if (rejected is not null)
                     {
                         finished = true;
@@ -289,7 +287,7 @@ public sealed partial class ChatCompletionHandler(
                     return UpstreamUnavailable.ToResult();
                 }
 
-                var (decision, reported) = Decide(target, result);
+                var (decision, reported, finishReason) = Decide(target, result);
                 metrics.UpstreamAttempted(target, attemptDuration, AttemptMetrics.ErrorType(result, decision));
                 var upstream = result.Response;
                 switch (decision.Action)
@@ -301,8 +299,10 @@ public sealed partial class ChatCompletionHandler(
                             finished = true;
                             var remaining = await SettleAsync(call, held, billed.Total, Log(
                                 call, upstream.StatusCode, errorCode: null, billed, usageEstimated: reported is null,
-                                prices.CostUsd(target, billed)));
+                                prices.CostUsd(target, billed), finishReason));
                             RecordBilled(call, target, billed);
+                            metrics.AnswerFinished(call.Alias!, target, finishReason, call.CapApplied);
+                            metrics.Settled(target, estimate, billed);
                             return new UpstreamResult(upstream, target, call.Attempts, remaining);
                         }
 
@@ -385,21 +385,22 @@ public sealed partial class ChatCompletionHandler(
     }
 
     /// <summary>Applies the decision table (SPEC §5.5) to an attempt that wasn't cancelled, and logs what it saw.</summary>
-    private (AttemptDecision Decision, BilledTokens? Reported) Decide(RouteTarget target, AttemptResult result)
+    private (AttemptDecision Decision, BilledTokens? Reported, string? FinishReason) Decide(RouteTarget target, AttemptResult result)
     {
         if (result.Response is not { } upstream)
         {
             LogUpstreamFailed(logger, result.Error, target.Provider, result.TimedOut, result.RequestSent);
-            return (AttemptDecision.ForNoResponse(result.RequestSent), null);
+            return (AttemptDecision.ForNoResponse(result.RequestSent), null, null);
         }
 
         BilledTokens? reported = null;
+        string? finishReason = null;
         var body = upstream.Body switch
         {
             null => result.MissingBody!.Value,
             // A non-2xx body's shape doesn't change the decision; only whether there is one to pass on.
             _ when upstream.StatusCode is < 200 or >= 300 => ResponseBody.Other,
-            var bytes => ProviderUsage.TryRead(bytes, out reported) ? ResponseBody.JsonObject : ResponseBody.Other,
+            var bytes => ProviderUsage.TryRead(bytes, out reported, out finishReason) ? ResponseBody.JsonObject : ResponseBody.Other,
         };
         var decision = AttemptDecision.ForResponse(upstream.StatusCode, body);
 
@@ -422,7 +423,7 @@ public sealed partial class ChatCompletionHandler(
             LogProviderConfigError(logger, target.Provider, target.Model, upstream.StatusCode);
         }
 
-        return (decision, reported);
+        return (decision, reported, finishReason);
     }
 
     /// <summary>
@@ -477,13 +478,13 @@ public sealed partial class ChatCompletionHandler(
     /// Either the reservation, or the answer that ends the request (its log row is written).
     /// </summary>
     private async Task<(Reservation? Reservation, IResult? Rejected)> ReserveAgainAsync(
-        HttpContext context, Call call, long estimate)
+        HttpContext context, Call call, TokenEstimate estimate)
     {
         var aborted = context.RequestAborted;
         Reservation? reservation;
         try
         {
-            reservation = await budget.TryReserveAsync(call.TenantId, estimate, aborted);
+            reservation = await budget.TryReserveAsync(call.TenantId, estimate.Total, aborted);
         }
         catch (OperationCanceledException) when (aborted.IsCancellationRequested)
         {
@@ -499,7 +500,7 @@ public sealed partial class ChatCompletionHandler(
         if (reservation is null)
         {
             // The attempts already billed stay counted; the budget is what stopped this request.
-            return (null, await RejectOverBudgetAsync(context, call));
+            return (null, await RejectOverBudgetAsync(context, call, estimate));
         }
 
         try
@@ -520,10 +521,23 @@ public sealed partial class ChatCompletionHandler(
         return (reservation, null);
     }
 
-    private async Task<IResult> RejectOverBudgetAsync(HttpContext context, Call call)
+    private async Task<IResult> RejectOverBudgetAsync(HttpContext context, Call call, TokenEstimate estimate)
     {
+        BudgetLeft? left = null;
+        try
+        {
+            left = await budget.ReadLeftAsync(call.TenantId, context.RequestAborted);
+        }
+        catch (Exception exception)
+        {
+            // Whatever went wrong, the refusal stands; only its message has no number.
+            LogBudgetReadFailed(logger, exception);
+        }
+
         context.Response.Headers.RetryAfter = SecondsUntilUtcMidnight();
-        return await RejectAsync(call, BudgetExceeded);
+        return await RejectAsync(call, new ApiError(
+            StatusCodes.Status429TooManyRequests, "rate_limit_error", ErrorCode.BudgetExceeded,
+            BudgetMessages.Exceeded(estimate, call.Limits, left)));
     }
 
     private async Task<IResult> RejectAsync(Call call, ApiError error)
@@ -588,7 +602,8 @@ public sealed partial class ChatCompletionHandler(
         ErrorCode? errorCode,
         BilledTokens? billed = null,
         bool usageEstimated = false,
-        decimal? costUsd = null)
+        decimal? costUsd = null,
+        string? finishReason = null)
     {
         var tokens = (call.Billed, billed) switch
         {
@@ -615,6 +630,7 @@ public sealed partial class ChatCompletionHandler(
             Attempts = call.Attempts,
             FallbackUsed = call.FallbackUsed,
             TraceId = call.TraceId,
+            FinishReason = finishReason,
         };
     }
 
@@ -649,6 +665,12 @@ public sealed partial class ChatCompletionHandler(
         public string? Alias { get; set; }
 
         public long? Estimate { get; set; }
+
+        /// <summary>The completion limit that goes upstream: the client's or the cap.</summary>
+        public CompletionLimits Limits { get; set; }
+
+        /// <summary>The client sent no completion limit, so the alias's cap applies (ADR-0008).</summary>
+        public bool CapApplied { get; set; }
 
         /// <summary>The target that was called; null while no upstream call was made.</summary>
         public RouteTarget? Target { get; set; }
@@ -721,6 +743,9 @@ public sealed partial class ChatCompletionHandler(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Upstream {Provider} answered {StatusCode} with a body that isn't a JSON object")]
     private static partial void LogUpstreamInvalidResponse(ILogger logger, string provider, int statusCode);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not read the remaining budget for a refusal's message")]
+    private static partial void LogBudgetReadFailed(ILogger logger, Exception exception);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Could not reserve budget; answering 503")]
     private static partial void LogReserveFailed(ILogger logger, Exception exception);

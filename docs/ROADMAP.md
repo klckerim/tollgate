@@ -52,14 +52,14 @@ Status: **done** on `feat/open-webui-trial` (`samples/open-webui/`); tried and a
 
 ## C1 — Completion cap (token budget)
 
-Status: **started 2026-12-26**. Design: [ADR-0008](adr/0008-completion-cap.md) (Accepted 2026-12-26). Where it differs from the points below, the ADR wins.
+Status: **built 2026-12-26, waiting for the owner's trial.** Design: [ADR-0008](adr/0008-completion-cap.md) (Accepted 2026-12-26). Where it differs from the points below, the ADR wins.
 
-Why: a spending limit is only worth something if a request can't cost more than it reserved. Before C1 a request without `max_completion_tokens` / `max_tokens` reserved 512 tokens but could produce up to the model's maximum output, so `used_tokens` can pass `daily_token_limit` (SPEC §12 "Budget overrun is possible", §13).
+Why: a spending limit is only worth something if a request can't cost more than it reserved. Before C1 a request without `max_completion_tokens` / `max_tokens` reserved 512 tokens but could produce up to the model's maximum output, so `used_tokens` could pass `daily_token_limit` (SPEC §12 "Budget overrun is possible", §13).
 
 1. **First a red test** that shows today's overrun: a tenant with a budget that fits one request at the estimate, a request without a completion limit, a fake provider that (like a real one) produces more completion tokens than the reservation → today `used_tokens` > `daily_token_limit`. The test asserts `used_tokens` ≤ the limit and fails before the fix.
 2. **Fixed cap per alias, with a default that doesn't cut normal answers:** 4,096 (owner, 2026-12-26). It never shrinks to fit the remaining budget.
 3. **The cap goes upstream only when the client sends no limit.** A limit the client sends is never changed, even above the cap, and the reservation follows it (owner, 2026-12-26). Without one, the reservation's completion part = cap × `n`. Measured 2026-12-26: Groq and Gemini both honour `max_completion_tokens`, and thinking counts against it.
-4. **`finish_reason = length` is logged**: the request was cut by the cap (or the client's own limit). New `request_log` column (e.g. `finish_reason` of the response, or a `truncated` flag) and a metric, so an operator sees whether a cap is too small.
+4. **`finish_reason = length` is logged**: the request was cut by the cap (or the client's own limit). New `request_log` column `finish_reason` and the metric `weir.finish_reasons`, so an operator sees whether a cap is too small. The Console doesn't show the column yet: its field list is fixed (SPEC §14.4), so that belongs to a Console step.
 5. **The prompt estimate gets a margin.** The trial's overruns came from both parts: every prompt was 71 tokens short, and two of the six went over because of that alone (ADR-0008).
 6. **Errors with numbers:** a refused reservation says how many tokens are needed and how many are left; `tenants create` warns when the daily limit is below the cap (owner, 2026-12-26).
 7. **General rule: Weir forwards nothing whose token cost it can't estimate** (owner, 2026-12-26). Images, audio, files, tools the provider runs itself, `extra_body` and every unknown field → 400. An allow-list; what passed before and what it cost is listed in ADR-0008.

@@ -52,6 +52,36 @@ public sealed class TenantsCliTests(PostgresFixture postgres)
         Assert.Empty(result.OutputLines);
     }
 
+    [Theory]
+    // One request without its own limit reserves the cap, 4,096, and at least 108 for the prompt.
+    [InlineData("4204", "fast", null)]
+    [InlineData("4203", "fast", "4,204")]
+    // The highest cap of the tenant's own aliases decides.
+    [InlineData("4204", "fast,writer", "9,108")]
+    [InlineData("9107", "writer", "9,108")]
+    [InlineData("9108", "fast,writer", null)]
+    public async Task Create_warns_when_the_daily_limit_cannot_hold_one_uncapped_request(string dailyLimit, string aliases, string? needed)
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync(CancellationToken);
+
+        var result = await RunAsync(
+            connectionString, new Dictionary<string, string?> { ["Weir:CompletionCaps:Aliases:writer"] = "9000" },
+            "tenants", "create", "--name", "demo", "--daily-limit", dailyLimit, "--rpm", "10", "--aliases", aliases);
+
+        // A warning, not a refusal: requests with their own limit still work. stdout carries only the key.
+        Assert.Equal(TenantsCli.Success, result.ExitCode);
+        Assert.Matches("^wr_[A-Za-z0-9_-]{32}$", Assert.Single(result.OutputLines));
+        if (needed is null)
+        {
+            Assert.DoesNotContain("Warning", result.Error, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains("Warning", result.Error, StringComparison.Ordinal);
+            Assert.Contains($"reserves at least {needed} tokens", result.Error, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public async Task Create_rejects_a_duplicate_name()
     {
@@ -197,7 +227,11 @@ public sealed class TenantsCliTests(PostgresFixture postgres)
     public void Only_a_leading_tenants_argument_runs_the_cli(bool expected, params string[] args) =>
         Assert.Equal(expected, TenantsCli.IsInvocation(args));
 
-    private static async Task<CliResult> RunAsync(string? connectionString, params string[] args)
+    private static Task<CliResult> RunAsync(string? connectionString, params string[] args) =>
+        RunAsync(connectionString, [], args);
+
+    private static async Task<CliResult> RunAsync(
+        string? connectionString, Dictionary<string, string?> settings, params string[] args)
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -206,6 +240,7 @@ public sealed class TenantsCliTests(PostgresFixture postgres)
                 ["Weir:Aliases:fast:0:Provider"] = "primary",
                 ["Weir:Aliases:writer:0:Provider"] = "primary",
             })
+            .AddInMemoryCollection(settings)
             .Build();
         await using var output = new StringWriter();
         await using var error = new StringWriter();

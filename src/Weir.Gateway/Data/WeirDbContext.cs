@@ -43,6 +43,7 @@ public sealed class WeirDbContext(DbContextOptions<WeirDbContext> options) : DbC
             log.ToTable("request_log");
             log.Property(l => l.CostUsd).HasColumnType("numeric");
             log.Property(l => l.TraceId).HasMaxLength(32);
+            log.Property(l => l.FinishReason).HasMaxLength(16);
             log.HasIndex(l => new { l.TenantId, l.CreatedAt });
             // The Console's request-id search (SPEC §14.4); always combined with a tenant filter.
             log.HasIndex(l => l.TraceId);

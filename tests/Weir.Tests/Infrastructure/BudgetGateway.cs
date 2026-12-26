@@ -175,14 +175,14 @@ public sealed class BudgetGateway(
         }
     }
 
-    public async Task WaitUntilAStatementWaitsForALockAsync()
+    public async Task WaitUntilAStatementWaitsForALockAsync(int statements = 1)
     {
         await using var connection = await OpenConnectionAsync();
         await using var waiting = new NpgsqlCommand(
             "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
             connection);
         var deadline = Stopwatch.StartNew();
-        while ((long)(await waiting.ExecuteScalarAsync(CancellationToken))! == 0)
+        while ((long)(await waiting.ExecuteScalarAsync(CancellationToken))! < statements)
         {
             Assert.True(deadline.Elapsed < WaitLimit, "No statement started waiting for the lock.");
             await Task.Delay(20, CancellationToken);

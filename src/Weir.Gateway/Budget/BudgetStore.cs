@@ -13,6 +13,9 @@ namespace Weir.Gateway.Budget;
 /// </summary>
 public sealed record Reservation(Guid TenantId, DateOnly Day, long Estimate);
 
+/// <summary>What a tenant can still reserve today, max(0, limit − used − reserved), and its daily limit.</summary>
+public readonly record struct BudgetLeft(long Tokens, long DailyLimit);
+
 /// <summary>
 /// The daily token budget as explicit SQL (SPEC §5.4, ADR-0002). Each operation is one statement, so one round trip
 /// and atomic by itself: reserve is a conditional upsert; settle and release update the budget and insert the usage-log
@@ -34,12 +37,20 @@ public sealed class BudgetStore(WeirDbContext db, TimeProvider timeProvider, IOp
                <= (SELECT t.daily_token_limit FROM tenants t WHERE t.id = u.tenant_id)
         """;
 
-    // $1–$16: the usage-log row, filled in from `changed` so it exists only if the budget row was updated.
+    private const string LeftSql = """
+        SELECT GREATEST(0, t.daily_token_limit::numeric - COALESCE(u.used_tokens, 0) - COALESCE(u.reserved_tokens, 0))::bigint,
+               t.daily_token_limit
+        FROM   tenants t
+        LEFT JOIN daily_usage u ON u.tenant_id = t.id AND u.day = $2
+        WHERE  t.id = $1
+        """;
+
+    // $1–$17: the usage-log row, filled in from `changed` so it exists only if the budget row was updated.
     private const string InsertLogFromChanged = """
         INSERT INTO request_log (tenant_id, alias, provider, model, status_code, error_code, prompt_tokens,
                                  completion_tokens, estimated_tokens, usage_estimated, cost_usd, latency_ms,
-                                 attempts, fallback_used, created_at, trace_id)
-        SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
+                                 attempts, fallback_used, created_at, trace_id, finish_reason)
+        SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
         FROM   changed
         """;
 
@@ -48,10 +59,10 @@ public sealed class BudgetStore(WeirDbContext db, TimeProvider timeProvider, IOp
     private const string SettleSql = $"""
         WITH changed AS (
             UPDATE daily_usage AS u
-            SET    reserved_tokens = u.reserved_tokens - $18,
-                   used_tokens     = u.used_tokens + LEAST($19, 9223372036854775807 - u.used_tokens)
+            SET    reserved_tokens = u.reserved_tokens - $19,
+                   used_tokens     = u.used_tokens + LEAST($20, 9223372036854775807 - u.used_tokens)
             FROM   tenants t
-            WHERE  u.tenant_id = $1 AND u.day = $17 AND t.id = u.tenant_id
+            WHERE  u.tenant_id = $1 AND u.day = $18 AND t.id = u.tenant_id
             RETURNING GREATEST(0, t.daily_token_limit::numeric - u.used_tokens - u.reserved_tokens)::bigint AS remaining
         ), logged AS (
             {InsertLogFromChanged}
@@ -70,8 +81,8 @@ public sealed class BudgetStore(WeirDbContext db, TimeProvider timeProvider, IOp
     private const string ReleaseSql = $"""
         WITH changed AS (
             UPDATE daily_usage
-            SET    reserved_tokens = reserved_tokens - $18
-            WHERE  tenant_id = $1 AND day = $17
+            SET    reserved_tokens = reserved_tokens - $19
+            WHERE  tenant_id = $1 AND day = $18
             RETURNING 1
         ), logged AS (
             {InsertLogFromChanged}
@@ -107,6 +118,20 @@ public sealed class BudgetStore(WeirDbContext db, TimeProvider timeProvider, IOp
 
         return rows == 1 ? new Reservation(tenantId, day, estimate) : null;
     }
+
+    /// <summary>
+    /// What is left today, for the message of a refusal. A separate read, so the reserve statement stays a plain yes or
+    /// no (ADR-0002); by now other requests may have settled. Null when the tenant doesn't exist.
+    /// </summary>
+    public async Task<BudgetLeft?> ReadLeftAsync(Guid tenantId, CancellationToken cancellationToken) =>
+        await ExecuteAsync<BudgetLeft?>(
+            Command(LeftSql, Uuid(tenantId), Date(UtcToday(timeProvider))),
+            async (command, token) =>
+            {
+                await using var row = await command.ExecuteReaderAsync(token);
+                return await row.ReadAsync(token) ? new BudgetLeft(row.GetInt64(0), row.GetInt64(1)) : null;
+            },
+            cancellationToken);
 
     /// <summary>
     /// Call right after <see cref="TryReserveAsync"/> succeeds: if the client is already gone
@@ -207,7 +232,7 @@ public sealed class BudgetStore(WeirDbContext db, TimeProvider timeProvider, IOp
         }
     }
 
-    /// <summary>$1–$16 the log row, $17 day, $18 estimate, then <paramref name="extra"/> from $19.</summary>
+    /// <summary>$1–$17 the log row, $18 day, $19 estimate, then <paramref name="extra"/> from $20.</summary>
     private NpgsqlCommand LoggedCommand(string sql, Reservation reservation, RequestLog log, params NpgsqlParameter[] extra)
     {
         ArgumentNullException.ThrowIfNull(reservation);
@@ -236,6 +261,7 @@ public sealed class BudgetStore(WeirDbContext db, TimeProvider timeProvider, IOp
                 new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = log.FallbackUsed },
                 new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = timeProvider.GetUtcNow() },
                 Text(log.TraceId),
+                Text(log.FinishReason),
                 Date(reservation.Day),
                 BigInt(reservation.Estimate),
                 .. extra,

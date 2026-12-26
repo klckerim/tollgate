@@ -2,7 +2,9 @@ using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Weir.Gateway.Auth;
+using Weir.Gateway.Budget;
 using Weir.Gateway.Data;
+using Weir.Gateway.Routing;
 
 namespace Weir.Gateway.Cli;
 
@@ -83,7 +85,7 @@ public static class TenantsCli
                     return Failure;
                 }
 
-                execute = context => CreateAsync(context, request);
+                execute = context => CreateAsync(context, request, SmallBudgetWarning(request, configuration));
                 break;
 
             case "deactivate":
@@ -163,7 +165,7 @@ public static class TenantsCli
         return false;
     }
 
-    private static async Task<int> CreateAsync(CommandContext context, CreateRequest request)
+    private static async Task<int> CreateAsync(CommandContext context, CreateRequest request, string? warning)
     {
         var now = context.TimeProvider.GetUtcNow();
         var key = ApiKeys.Generate();
@@ -199,6 +201,11 @@ public static class TenantsCli
         await context.Error.WriteLineAsync(
             $"Created tenant '{request.Name}' (key {key.DisplayPrefix}…). The API key is printed below once and is not stored; "
             + "keep it now.");
+        if (warning is not null)
+        {
+            await context.Error.WriteLineAsync(warning);
+        }
+
         await context.Output.WriteLineAsync(key.Key);
         return Success;
     }
@@ -283,6 +290,26 @@ public static class TenantsCli
         var known = configured.Count == 0 ? "none" : string.Join(", ", configured.Order(StringComparer.Ordinal));
         problem = $"Unknown alias(es): {string.Join(", ", unknown)}. Configured in {AliasesSection}: {known}.";
         return false;
+    }
+
+    /// <summary>
+    /// A daily limit that can't hold one request without a completion limit of its own refuses every such request, which
+    /// looks like a broken key to whoever gets it (ADR-0008). Null when the limit is large enough.
+    /// </summary>
+    private static string? SmallBudgetWarning(CreateRequest request, IConfiguration configuration)
+    {
+        var caps = new CompletionCapOptions();
+        configuration.GetSection("Weir:CompletionCaps").Bind(caps);
+        var prompt = new PromptEstimateOptions();
+        configuration.GetSection("Weir:PromptEstimate").Bind(prompt);
+
+        var cap = request.Aliases.Max(caps.For);
+        var needed = Saturating.Add(cap, prompt.Minimum);
+        return request.DailyTokenLimit >= needed
+            ? null
+            : string.Create(
+                CultureInfo.InvariantCulture,
+                $"Warning: a request without max_completion_tokens reserves at least {needed:N0} tokens ({cap:N0} for the answer), more than the daily limit of {request.DailyTokenLimit:N0}. Every such request will be refused. Raise --daily-limit, or make sure the client sends a smaller limit.");
     }
 
     private static async Task<int> UsageErrorAsync(TextWriter error, string? problem)

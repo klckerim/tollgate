@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using Weir.Gateway.Budget;
 using Weir.Gateway.Routing;
 
 namespace Weir.Gateway.Usage;
@@ -26,6 +27,8 @@ public sealed class WeirMetrics
     private readonly Histogram<double> _upstreamDuration;
     private readonly Counter<long> _settleFailures;
     private readonly Counter<long> _pricingMissing;
+    private readonly Counter<long> _finishReasons;
+    private readonly Counter<long> _budgetOverruns;
 
     public WeirMetrics(IMeterFactory meterFactory)
     {
@@ -57,6 +60,14 @@ public sealed class WeirMetrics
             "weir.pricing.missing",
             unit: "{attempt}",
             description: "Billed attempts on a model without a configured price; their cost_usd is null (SPEC §6).");
+        _finishReasons = meter.CreateCounter<long>(
+            "weir.finish_reasons",
+            unit: "{completion}",
+            description: "Answers by why they ended and whose completion limit applied; 'length' under 'alias_cap' means the cap cut them.");
+        _budgetOverruns = meter.CreateCounter<long>(
+            "weir.budget.overruns",
+            unit: "{settlement}",
+            description: "Settlements where the cost, or only the prompt, was above what was reserved for it (SPEC §12).");
         _settleFailures = meter.CreateCounter<long>(
             "weir.settle.failures",
             unit: "{failure}",
@@ -90,6 +101,45 @@ public sealed class WeirMetrics
         else if (!priced)
         {
             _pricingMissing.Add(1, new TagList { { "weir.provider", target.Provider }, { "weir.model", target.Model } });
+        }
+    }
+
+    /// <summary>
+    /// An answer ended; <paramref name="reason"/> is null when the provider gave none Weir knows.
+    /// <paramref name="capApplied"/>: the completion limit was the alias's cap, not the client's (ADR-0008).
+    /// </summary>
+    public void AnswerFinished(string alias, RouteTarget target, string? reason, bool capApplied)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        _finishReasons.Add(1, new TagList
+        {
+            { "weir.alias", alias },
+            { "weir.provider", target.Provider },
+            { "weir.model", target.Model },
+            { "weir.finish_reason", reason ?? FinishReasons.Unknown },
+            { "weir.completion_limit", capApplied ? "alias_cap" : "client" },
+        });
+    }
+
+    /// <summary>
+    /// Compares a bill with its reservation (SPEC §0, §12). <c>reservation</c>: the whole cost was higher, so the day may end
+    /// over its limit. <c>prompt</c>: only the prompt was, and unused completion made up for it; the margin is too small, and
+    /// a longer answer would have overrun.
+    /// </summary>
+    public void Settled(RouteTarget target, TokenEstimate reserved, BilledTokens billed)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        var overrun = billed.Total > reserved.Total ? "reservation"
+            : billed.Input > reserved.PromptTokens ? "prompt"
+            : null;
+        if (overrun is not null)
+        {
+            _budgetOverruns.Add(1, new TagList
+            {
+                { "weir.provider", target.Provider },
+                { "weir.model", target.Model },
+                { "weir.overrun", overrun },
+            });
         }
     }
 

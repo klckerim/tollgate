@@ -189,10 +189,10 @@ Why 4,096:
 
 ### What the operator and the client see
 
-7. **`429 budget_exceeded` says what is needed and what is left**, for example: `This request needs up to 4,206 tokens (110 prompt + 4,096 completion) and 1,042 of today's 50,000 are left. Send a smaller max_completion_tokens, or try again after 00:00 UTC.` The remaining amount is read by a separate query after the refusal, so the reserve statement stays as it is. If that read fails, or shows that enough has been freed meanwhile, the message leaves the number out. The 400 for a request larger than the whole daily limit gets the same hint.
+7. **`429 budget_exceeded` says what is needed and what is left**, for example: `This request needs up to 4,206 tokens (110 prompt + 4,096 completion) and 1,042 of today's 50,000 are left. Send a smaller max_completion_tokens, or try again after 00:00 UTC.` The remaining amount is read by a separate query after the refusal, so the reserve statement stays as it is. If that read fails, or shows that enough has been freed meanwhile, the message leaves the number out. The 400 for a request larger than the whole daily limit gets the same hint. The hint names the field the client uses: one that sends `max_tokens` and is told to add `max_completion_tokens` would send both, which Gemini refuses. It is left out when no smaller limit can help.
 8. **`tenants create` warns** on stderr when the daily limit can't hold one request without a limit of its own: the highest cap of the tenant's aliases plus the smallest prompt (108 tokens). The tenant is still created: exit code 0, only the key on stdout.
 9. **`finish_reason` is logged** in a new `request_log` column (known values only, `length` wins when `n` > 1) and counted, so an operator sees when a cap is too small.
-10. **A broken promise is visible:** new counter `weir.budget.overruns` per provider and model, for a settlement above its reservation.
+10. **A broken promise is visible:** new counter `weir.budget.overruns` per provider and model. `weir.overrun` = `reservation` for a settlement above its reservation, `prompt` when only the prompt was above its share and unused completion made up for it. With a cap of 4,096 most prompt deviations are absorbed like that; without the second value the counter would stay silent until a long answer overran.
 
 ## Options considered
 
