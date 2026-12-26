@@ -52,15 +52,17 @@ Status: **done** on `feat/open-webui-trial` (`samples/open-webui/`); tried and a
 
 ## C1 — Completion cap (token budget)
 
-Status: planned, not started. ADR-0008 is written at the start of the step.
+Status: **started 2026-12-26**. Design: [ADR-0008](adr/0008-completion-cap.md) (Proposed; no code before the owner approves it). Where it differs from the points below, the ADR wins.
 
 Why: the product promise is "never goes over its spending limit". Today a request without `max_completion_tokens` / `max_tokens` reserves `DefaultCompletionReserve` (512) but can produce up to the model's maximum output, so `used_tokens` can pass `daily_token_limit` (SPEC §12 "Budget overrun is possible", §13).
 
 1. **First a red test** that shows today's overrun: a tenant with a budget that fits one request at the estimate, a request without a completion limit, a fake provider that (like a real one) produces more completion tokens than the reservation → today `used_tokens` > `daily_token_limit`. The test asserts `used_tokens` ≤ the limit and fails before the fix.
-2. **Cap per alias, with a default that doesn't cut answers.** Each alias gets a completion cap (configuration, e.g. `MaxCompletionTokens`); without one, a gateway-wide default generous enough not to truncate normal answers, thinking included (the value is chosen in ADR-0008 from the smoke-test data in `docs/pricing-sources.md`). How the setting sits in configuration (`Weir:Aliases` is an alias → target list today) is decided in ADR-0008.
-3. **The cap goes upstream.** When the client sends no limit, Weir adds the cap to the upstream body; when it sends a larger one, the larger one is clamped to the cap (ADR-0008 confirms clamp vs. 400). Which field each provider honours (`max_completion_tokens` vs. `max_tokens`, and whether thinking tokens count against it) is checked per provider before the field is chosen. The reservation's completion part = cap × `n`, so the reservation covers the worst case.
+2. **Fixed cap per alias, with a default that doesn't cut normal answers.** It never shrinks to fit the remaining budget (owner, 2026-12-26). The default (4,096 proposed) and the place of the setting in configuration are in ADR-0008.
+3. **The cap goes upstream only when the client sends no limit.** A limit the client sends is never changed, even above the cap, and the reservation follows it (owner, 2026-12-26). Without one, the reservation's completion part = cap × `n`. Measured 2026-12-26: Groq and Gemini both honour `max_completion_tokens`, and thinking counts against it.
 4. **`finish_reason = length` is logged**: the request was cut by the cap (or the client's own limit). New `request_log` column (e.g. `finish_reason` of the response, or a `truncated` flag) and a metric, so an operator sees whether a cap is too small.
-5. What stays: estimator, reserve / settle / release, token budget. Remaining overrun after C1: only the gap between Weir's prompt estimate (`o200k_base`) and the provider's own count, and images given by URL (SPEC §12). Whether to add a safety margin on the prompt part is an ADR-0008 question.
+5. **The prompt estimate gets a margin.** The trial's overruns came from both parts: every prompt was 71 tokens short, and two of the six went over because of that alone (ADR-0008).
+6. **Errors with numbers:** a refused reservation says how many tokens are needed and how many are left; `tenants create` warns when the daily limit is below the cap (owner, 2026-12-26).
+7. What stays: the reserve / settle / release statements and the token budget.
 - Trade-off: a larger cap reserves more per request, so a tenant near its limit is refused earlier; settlement gives the unused part back.
 - Touches: `CompletionLimits`, the handler (body rewrite), `GatewayOptions` + validator, the response reader (`finish_reason`), `request_log` + migration, SPEC §5.1, §5.4, §12, §13.
 
