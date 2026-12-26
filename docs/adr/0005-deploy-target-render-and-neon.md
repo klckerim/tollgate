@@ -1,6 +1,12 @@
 # ADR-0005: Deploy to Render (free web service) and Neon (free Postgres) instead of Azure
 
-Status: Proposed · Date: 2026-12-23
+Status: Deferred (2026-12-26; was Proposed) · Date: 2026-12-23
+
+> **Update 2026-12-26 — deferred, not accepted.** The owner changed Weir's direction: it is a self-hosted product for small teams (SPEC §0), used locally with real clients, and there is **no deploy for now**. Consequences for this ADR:
+> - Nothing here is built or checked. The six checks below stay as the starting list if a hosted target ever comes back; a new ADR would then supersede this one.
+> - The **public chaos demo page** (SPEC §4 v1) and the **MockProvider hardening** it needed are **cancelled**, not postponed: MockProvider is never deployed.
+> - **Infrastructure as code (Bicep) is dropped** (SPEC §4): with no target there is nothing to describe. The install path is a `docker compose` file (gateway + PostgreSQL + Console) on the team's own machine.
+> - Still useful from the deploy work, and carried into the compose step: the Dockerfile, readiness that tolerates a slow database, `HostOptions.ShutdownTimeout` ≥ 65 s, the Console's CSP. Neon-specific concerns (compute hours, the Console's hidden-tab pause) no longer drive decisions, though the pause stays.
 
 ## Context
 
