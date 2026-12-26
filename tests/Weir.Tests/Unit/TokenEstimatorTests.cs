@@ -8,13 +8,12 @@ namespace Weir.Tests.Unit;
 
 public sealed class TokenEstimatorTests
 {
-    private const long DefaultReserve = 512;
     private const int Unlimited = int.MaxValue;
 
     /// <summary>No margin, so these tests see what is counted; PromptMarginTests covers the margin itself.</summary>
     private static readonly PromptEstimateOptions NoMargin = new() { TextFactor = 1, TokensPerRequest = 0, TokensPerMessage = 0 };
 
-    private readonly TokenEstimator _estimator = new(DefaultReserve, Unlimited, NoMargin);
+    private readonly TokenEstimator _estimator = new(Unlimited, NoMargin);
 
     [Theory]
     // Known answers for o200k_base. The last two differ under cl100k_base (14 and 4), so they pin the encoding.
@@ -201,6 +200,7 @@ public sealed class TokenEstimatorTests
         var dataUri = "data:image/png;base64," + new string('A', 3 * 1024 * 1024);
         var body = new JsonObject
         {
+            ["max_tokens"] = 1L,
             ["messages"] = new JsonArray(new JsonObject
             {
                 ["role"] = "user",
@@ -212,7 +212,7 @@ public sealed class TokenEstimatorTests
             }),
         };
 
-        var estimate = new TokenEstimator(DefaultReserve, maxExactChars: 262_144, NoMargin).Estimate(body);
+        var estimate = new TokenEstimator(maxExactChars: 262_144, NoMargin).Estimate(body);
 
         Assert.Equal("""{"type":"image_url","image_url":{"url":""}}""".Length + dataUri.Length, estimate.PromptTokens);
     }
@@ -229,8 +229,7 @@ public sealed class TokenEstimatorTests
     [Theory]
     [InlineData("""{"max_completion_tokens":100,"max_tokens":200}""", 100)]
     [InlineData("""{"max_tokens":200}""", 200)]
-    [InlineData("""{}""", DefaultReserve)]
-    public void Completion_budget_prefers_max_completion_tokens_then_max_tokens_then_the_default(string limits, long expected)
+    public void Completion_budget_prefers_max_completion_tokens_then_max_tokens(string limits, long expected)
     {
         Assert.Equal(expected, _estimator.Estimate(WithLimits(limits)).CompletionTokens);
     }
@@ -253,9 +252,8 @@ public sealed class TokenEstimatorTests
     [Theory]
     [InlineData("""{"max_completion_tokens":100,"n":3}""", 300)]
     [InlineData("""{"max_tokens":200,"n":2}""", 400)]
-    [InlineData("""{"n":4}""", 4 * DefaultReserve)]
-    [InlineData("""{"n":1}""", DefaultReserve)]
-    [InlineData("""{"n":null}""", DefaultReserve)]
+    [InlineData("""{"max_tokens":200,"n":1}""", 200)]
+    [InlineData("""{"max_tokens":200,"n":null}""", 200)]
     public void Completion_budget_is_multiplied_by_n(string limits, long expected)
     {
         Assert.Equal(expected, _estimator.Estimate(WithLimits(limits)).CompletionTokens);
@@ -280,12 +278,12 @@ public sealed class TokenEstimatorTests
     [Fact]
     public void Text_beyond_the_exact_count_limit_is_bounded_by_its_utf8_byte_count()
     {
-        var estimator = new TokenEstimator(DefaultReserve, maxExactChars: 11, NoMargin);
+        var estimator = new TokenEstimator(maxExactChars: 11, NoMargin);
 
         // "hello world" (11 chars, 2 tokens) uses up the allowance; the same text again costs its 11 bytes.
         Assert.Equal(2 + 11, estimator.Estimate(Messages("hello world", "hello world")).PromptTokens);
         // A text longer than what is left is bounded as a whole: 7 chars × 3 bytes.
-        Assert.Equal(21, new TokenEstimator(DefaultReserve, maxExactChars: 3, NoMargin).Estimate(Messages("こんにちは世界")).PromptTokens);
+        Assert.Equal(21, new TokenEstimator(maxExactChars: 3, NoMargin).Estimate(Messages("こんにちは世界")).PromptTokens);
         // The allowance is per request, not per estimator.
         Assert.Equal(2, estimator.Estimate(Messages("hello world")).PromptTokens);
     }
@@ -295,7 +293,7 @@ public sealed class TokenEstimatorTests
     {
         var text = new string('a', 4 * 1024 * 1024);
 
-        var estimate = new TokenEstimator(DefaultReserve, maxExactChars: 262_144, NoMargin).Estimate(Messages(text));
+        var estimate = new TokenEstimator(maxExactChars: 262_144, NoMargin).Estimate(Messages(text));
 
         Assert.Equal(text.Length, estimate.PromptTokens);
     }
@@ -374,20 +372,23 @@ public sealed class TokenEstimatorTests
     public void Concurrent_estimates_agree_with_a_sequential_one()
     {
         var body = Body($$"""{"messages":[{"role":"user","content":{{Json(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 200)))}}}]}""");
-        var expected = new TokenEstimator(DefaultReserve, Unlimited, NoMargin).Estimate(body);
+        var expected = new TokenEstimator(Unlimited, NoMargin).Estimate(body);
 
         var results = new TokenEstimate[64];
-        Parallel.For(0, results.Length, i => results[i] = new TokenEstimator(DefaultReserve, Unlimited, NoMargin).Estimate(body));
+        Parallel.For(0, results.Length, i => results[i] = new TokenEstimator(Unlimited, NoMargin).Estimate(body));
 
         Assert.All(results, result => Assert.Equal(expected, result));
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    public void Default_reserve_must_be_positive(long reserve)
+    [Fact]
+    public void A_request_without_a_completion_limit_has_no_estimate()
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => new TokenEstimator(reserve, Unlimited, NoMargin));
+        // Nothing bounds its answer, so any number would be a guess: the handler applies the alias's cap first.
+        var body = new JsonObject { ["messages"] = new JsonArray(), ["max_tokens"] = null };
+
+        Assert.Throws<ArgumentException>(() => _estimator.Estimate(body));
+        Assert.True(CompletionLimits.ApplyCap(body, 700));
+        Assert.Equal(700, _estimator.Estimate(body).CompletionTokens);
     }
 
     [Theory]
@@ -395,13 +396,24 @@ public sealed class TokenEstimatorTests
     [InlineData(-1)]
     public void Exact_count_limit_must_be_positive(int chars)
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => new TokenEstimator(DefaultReserve, chars, NoMargin));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TokenEstimator(chars, NoMargin));
     }
 
-    private static JsonObject Body(string json) => JsonNode.Parse(json)!.AsObject();
+    /// <summary>The body with a completion limit of 1 unless it has its own; an estimate needs one.</summary>
+    private static JsonObject Body(string json)
+    {
+        var body = JsonNode.Parse(json)!.AsObject();
+        if (!body.ContainsKey("max_tokens") && !body.ContainsKey("max_completion_tokens"))
+        {
+            body["max_tokens"] = 1L;
+        }
+
+        return body;
+    }
 
     private static JsonObject Messages(params string[] texts) => new()
     {
+        ["max_tokens"] = 1L,
         ["messages"] = new JsonArray([.. texts.Select(text => new JsonObject { ["role"] = "user", ["content"] = text })]),
     };
 

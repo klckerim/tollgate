@@ -44,7 +44,17 @@ Order of precedence: the model's value wins over the chat's, and the chat's over
 
 Open WebUI adds its own tool definitions to every chat sent from its UI. With them, one short message was about 8,500 tokens for Groq, over the 8,000 tokens per minute of its free plan, so the reply was Groq's `413 Request too large` (seen on 2026-12-26 with `fast` and `writer`). They also fill the budget: Weir counts tool definitions by their size in bytes, so it reserved about 41,900 tokens for that message, and a tenant with a smaller daily limit gets `400` for every message.
 
-Avatar → **Settings** → **Models** (admin section) → the model → **Capabilities** → **Builtin Tools**: off → **Save**. Do it for each alias you use. The same messages then reserve about 500 to 900 tokens.
+Avatar → **Settings** → **Models** (admin section) → the model → **Capabilities** → **Builtin Tools**: off → **Save**. Do it for each alias you use. The same messages then reserve about 4,300 to 4,900 tokens, most of it for the answer (next section).
+
+## How large a budget it needs
+
+Open WebUI sends no limit for the length of an answer, so Weir sends one: 4,096 tokens by default (`Weir:CompletionCaps`). It reserves that amount, plus the prompt, while the request runs, and gives back what wasn't used as soon as the answer is there. A short chat message still costs only a few hundred tokens.
+
+- A key with a daily limit below about 4,300 tokens is refused every time (`400`).
+- Background requests (below) run next to your message and reserve the same amount each. **About 15,000 tokens a day is a practical minimum.**
+- To reserve less, set **max_tokens** in the model's **Advanced Params**. Weir passes it on and reserves exactly that. Thinking counts against it, so a very small value can give an empty answer.
+
+Images, audio and files are refused (`400`): Weir can't tell what they cost before sending them.
 
 ## What to expect
 

@@ -29,7 +29,7 @@ public sealed class ForwardingTests(PostgresFixture postgres)
         await using var gateway = await StartAsync(primary);
         const string ClientBody = """
             {"temperature":0.2,"messages":[{"role":"user","content":"héllo — 你好 \u2028"}],"model":"fast",
-             "tools":[{"type":"function","function":{"name":"f","parameters":{}}}],"user":null,
+             "tools":[{"type":"function","function":{"name":"f","parameters":{}}}],"user":null,"max_tokens":50,
              "metadata":{"nested":[1,2,3],"precise":1.0,"exponent":1e3,"huge":123456789012345678901234567890}}
             """;
         using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions")

@@ -8,7 +8,9 @@
 #
 # Budgets fill through real requests to the `mock` alias (MockProvider), so every token is reserved, settled and
 # logged like any other request: the Requests screen shows the same traffic. MockProvider bills a fixed 30 tokens per
-# request, which is why the daily limits are small (a few thousand tokens). Nothing calls a real provider.
+# request, which is why the daily limits are small (a few thousand tokens). A request reserves more than that (about 110
+# tokens for the prompt, SPEC §5.4), so requests alone can't use up a budget: nightly-batch's last tokens go to two
+# requests whose client leaves, which are billed at their estimate. Nothing calls a real provider.
 #
 #   Terminal 1:  dotnet run --project src/Weir.AppHost
 #   Terminal 2:  scripts/seed-console.sh [--inflight] [--hold SECONDS]
@@ -17,7 +19,7 @@
 #                   reservation shows on the Tenants screen. Each slow request takes MockProvider:SlowSeconds (5 s);
 #                   a worker sends the next one as soon as one returns, so the reservation stays up for the hold.
 #   --hold SECONDS  how long to keep requests in flight (default 40). Ctrl+C ends the hold early; the requests still
-#                   in flight are then billed at their estimate (~1,200 tokens on eval-runner), as for any client
+#                   in flight are then billed at their estimate (~1,600 tokens on eval-runner), as for any client
 #                   that disconnects after its request went upstream.
 #
 # The tenants stay active (the screen is the point). Active tenants left by an earlier run of this script, matched by
@@ -48,7 +50,7 @@ SEED_NAMES=(support-bot docs-search nightly-batch eval-runner)
 INFLIGHT=0
 HOLD=40
 WORKERS=3
-# A large max_tokens makes each in-flight reservation big enough to see on the bar (~410 of 4,000 tokens each).
+# A large max_tokens makes each in-flight reservation big enough to see on the bar (~520 of 4,000 tokens each).
 INFLIGHT_MAX_TOKENS=400
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
@@ -87,7 +89,7 @@ fail() { printf '%sERROR:%s %s\n' "$RED" "$RESET" "$*" >&2; exit 1; }
 stop_workers() {
   ((${#WORKER_PIDS[@]} > 0)) || return 0
   # Only the workers this script started, by PID. Each one kills its own curl on TERM (see worker). A killed curl is a
-  # client disconnect after the body went upstream: the gateway settles the estimate (~410 tokens each, SPEC §5.4,
+  # client disconnect after the body went upstream: the gateway settles the estimate (~520 tokens each, SPEC §5.4,
   # AC 15b) and logs 499 client_disconnected.
   kill "${WORKER_PIDS[@]}" 2>/dev/null || true
   wait "${WORKER_PIDS[@]}" 2>/dev/null || true
@@ -165,42 +167,64 @@ free_name() {
   printf '%s' "$candidate"
 }
 
-# fill NAME KEY LIMIT PERCENT: sends small requests until used + reserved reaches PERCENT of LIMIT (100 = nothing
-# left). Progress comes from x-weir-budget-remaining, the remaining budget after the request settled.
+# fill NAME KEY LIMIT PERCENT: sends small requests until used + reserved reaches PERCENT of LIMIT. Progress comes from
+# x-weir-budget-remaining, the remaining budget after the request settled; REMAINING holds the last value.
 fill() {
   local name="$1" key="$2" limit="$3" percent="$4"
-  local status remaining used=0 sent=0 max_requests=$((limit / 30 + 20))
+  local status used=0 sent=0 max_requests=$((limit / 30 + 20))
   chat_body "$WORK/small.json" 1 "hi"
   while :; do
     status="$(send "$key" "$WORK/small.json" "$WORK/fill")"
     sent=$((sent + 1))
     case "$status" in
       200)
-        remaining="$(header_value "$WORK/fill.headers" x-weir-budget-remaining)"
-        [[ "$remaining" =~ ^[0-9]+$ ]] || fail "$name: 200 without a numeric x-weir-budget-remaining"
-        used=$((limit - remaining))
+        REMAINING="$(header_value "$WORK/fill.headers" x-weir-budget-remaining)"
+        [[ "$REMAINING" =~ ^[0-9]+$ ]] || fail "$name: 200 without a numeric x-weir-budget-remaining"
+        used=$((limit - REMAINING))
         ;;
       429)
         local code
         code="$(jq -r '.error.code // empty' "$WORK/fill.body" 2>/dev/null)"
-        if [[ "$code" == "budget_exceeded" ]]; then
-          ((percent < 100)) && fail "$name: budget refused at $used of $limit tokens, before $percent %"
-          warn "$name: the next estimate no longer fits; $((limit - used)) tokens are left, so the bar is amber, not red"
-          break
-        fi
+        [[ "$code" != "budget_exceeded" ]] || fail "$name: budget refused at $used of $limit tokens, before $percent %"
         [[ "$code" == "rate_limited" ]] || fail "$name: 429 $code"
         sleep "$(header_value "$WORK/fill.headers" retry-after)"
         continue
         ;;
       *) fail "$name: HTTP $status $(jq -r '.error.code // empty' "$WORK/fill.body" 2>/dev/null)" ;;
     esac
-    if ((percent >= 100 ? remaining == 0 : used * 100 >= limit * percent)); then
+    if ((used * 100 >= limit * percent)); then
       break
     fi
     ((sent < max_requests)) || fail "$name: still at $used of $limit tokens after $sent requests"
   done
   printf '  %s%-14s%s %4d requests  %6d / %d tokens (%d %%)\n' \
     "$BOLD" "$name" "$RESET" "$sent" "$used" "$limit" $((used * 100 / limit))
+}
+
+# leave KEY MAX_TOKENS: a request whose client gives up after a second while MockProvider is `slow`. It went upstream, so
+# the gateway settles it at its estimate: the prompt part + MAX_TOKENS (SPEC §5.4, AC 15b).
+leave() {
+  chat_body "$WORK/leave.json" "$2" "hi"
+  [[ "$(set_mock_mode slow)" =~ ^2 ]] || fail "could not switch MockProvider to 'slow'"
+  printf 'header = "Authorization: Bearer %s"\n' "$1" \
+    | curl -sS -K - --max-time 1 -o /dev/null -X POST "$GATEWAY_URL/v1/chat/completions" \
+        -H 'Content-Type: application/json' --data-binary "@$WORK/leave.json" 2>/dev/null || true
+  sleep 1 # the settle runs after the client is gone
+  [[ "$(set_mock_mode ok)" =~ ^2 ]] || fail "could not set MockProvider back to 'ok'"
+}
+
+# use_up NAME KEY: spends what fill left, to the last token. The first abandoned request shows how much Weir reserves
+# for the prompt; the second one asks for exactly the rest.
+use_up() {
+  local name="$1" key="$2" before="$REMAINING" prompt
+  leave "$key" 1
+  [[ "$(send "$key" "$WORK/small.json" "$WORK/fill")" == 200 ]] || fail "$name: the request after the first abandoned one failed"
+  REMAINING="$(header_value "$WORK/fill.headers" x-weir-budget-remaining)"
+  prompt=$((before - REMAINING - 30 - 1))
+  ((prompt > 0 && prompt < REMAINING)) || fail "$name: unexpected prompt reservation of $prompt tokens"
+  leave "$key" $((REMAINING - prompt))
+  [[ "$(send "$key" "$WORK/small.json" "$WORK/fill")" == 429 ]] || fail "$name: still has budget left"
+  printf '  %s%-14s%s used up: the last %d tokens went to requests whose client left\n' "$BOLD" "$name" "$RESET" "$((before - 30))"
 }
 
 # worker KEY END: sends slow requests back to back until END (epoch seconds), so one reservation is always open.
@@ -276,7 +300,8 @@ echo
 info "Filling budgets through MockProvider (30 tokens per request) ..."
 fill "$SUPPORT" "$SUPPORT_KEY" 3000 30
 fill "$DOCS" "$DOCS_KEY" 2000 85
-fill "$BATCH" "$BATCH_KEY" 900 100
+fill "$BATCH" "$BATCH_KEY" 900 50
+use_up "$BATCH" "$BATCH_KEY"
 if [[ "$INFLIGHT" == "1" ]]; then
   fill "$EVAL" "$EVAL_KEY" 4000 15
 fi

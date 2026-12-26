@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Weir.Gateway.Budget;
 using Weir.Gateway.Data;
+using Weir.Gateway.Routing;
 using Weir.Tests.Integration;
 
 namespace Weir.Tests.Infrastructure;
@@ -126,8 +127,12 @@ public sealed class BudgetGateway(
     public long Estimate(string body) => EstimateParts(body).Total;
 
     /// <summary>The app's own estimate for <paramref name="body"/>, as prompt and completion tokens.</summary>
-    public TokenEstimate EstimateParts(string body) =>
-        app.Services.GetRequiredService<TokenEstimator>().Estimate(JsonNode.Parse(body)!.AsObject());
+    public TokenEstimate EstimateParts(string body)
+    {
+        var request = JsonNode.Parse(body)!.AsObject();
+        CompletionLimits.ApplyCap(request, app.Services.GetRequiredService<AliasCatalog>().CompletionCap((string)request["model"]!));
+        return app.Services.GetRequiredService<TokenEstimator>().Estimate(request);
+    }
 
     public async Task SeedUsageAsync(long used, DateOnly? day = null)
     {

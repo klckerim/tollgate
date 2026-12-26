@@ -15,8 +15,13 @@ public sealed class AliasCatalog(IOptions<GatewayOptions> options)
             alias => (IReadOnlyList<RouteTarget>)[.. alias.Value.Select(t => new RouteTarget(t.Provider, t.Model))],
             StringComparer.Ordinal);
 
+    private readonly CompletionCapOptions _caps = options.Value.CompletionCaps;
+
     public IEnumerable<string> Names => _aliases.Keys;
 
     public bool TryGetTargets(string alias, out IReadOnlyList<RouteTarget> targets) =>
         _aliases.TryGetValue(alias, out targets!);
+
+    /// <summary>The completion limit of a request to <paramref name="alias"/> that has none of its own (ADR-0008).</summary>
+    public long CompletionCap(string alias) => _caps.Aliases.TryGetValue(alias, out var cap) ? cap : _caps.Default;
 }

@@ -54,7 +54,7 @@ Status: **done** on `feat/open-webui-trial` (`samples/open-webui/`); tried and a
 
 Status: **started 2026-12-26**. Design: [ADR-0008](adr/0008-completion-cap.md) (Accepted 2026-12-26). Where it differs from the points below, the ADR wins.
 
-Why: a spending limit is only worth something if a request can't cost more than it reserved. Before C1 a request without `max_completion_tokens` / `max_tokens` reserves `DefaultCompletionReserve` (512) but can produce up to the model's maximum output, so `used_tokens` can pass `daily_token_limit` (SPEC §12 "Budget overrun is possible", §13).
+Why: a spending limit is only worth something if a request can't cost more than it reserved. Before C1 a request without `max_completion_tokens` / `max_tokens` reserved 512 tokens but could produce up to the model's maximum output, so `used_tokens` can pass `daily_token_limit` (SPEC §12 "Budget overrun is possible", §13).
 
 1. **First a red test** that shows today's overrun: a tenant with a budget that fits one request at the estimate, a request without a completion limit, a fake provider that (like a real one) produces more completion tokens than the reservation → today `used_tokens` > `daily_token_limit`. The test asserts `used_tokens` ≤ the limit and fails before the fix.
 2. **Fixed cap per alias, with a default that doesn't cut normal answers:** 4,096 (owner, 2026-12-26). It never shrinks to fit the remaining budget.

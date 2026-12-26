@@ -41,15 +41,18 @@ How it works:
   (MockProvider), so every token is reserved, settled and logged like any request: the Requests screen shows the same
   rows, each with its trace. No real provider is called.
 - **Small limits.** MockProvider bills a fixed 30 tokens per request, so a few thousand tokens take a few dozen requests
-  (about 140 in all, under the gateway's 300 per minute per IP). The script stops on `x-weir-budget-remaining`, so the
+  (about 110 in all, under the gateway's 300 per minute per IP). The script stops on `x-weir-budget-remaining`, so the
   percentages land exactly.
+- **`nightly-batch` down to 0.** A request reserves about 110 tokens for its prompt (SPEC §5.4) and MockProvider bills
+  30, so ordinary requests are refused before the budget is empty. The rest goes to two requests whose client leaves
+  while MockProvider is `slow`: they are settled at their estimate and show up as `499 client_disconnected`.
 - **`--inflight`.** Switches MockProvider (`mock`, target a) to `slow` (5 s per request) and runs 3 workers on
-  `eval-runner` that send the next request as soon as one returns, with `max_tokens` 400, so about 1,200 tokens stay
+  `eval-runner` that send the next request as soon as one returns, with `max_tokens` 400, so about 1,600 tokens stay
   reserved for the whole hold. Open the Tenants tab when the script says so. Each completed slow request bills 30
   tokens, so `eval-runner`'s used share creeps up during the hold (from 15 % to about 30 % in 40 s).
 - **MockProvider goes back to `ok`** at the end, on an error and on Ctrl+C. Ctrl+C during the hold stops the workers;
   their open requests are client disconnects after the body went upstream, so the gateway settles each at its
-  estimate (SPEC §5.4, AC 15b): about 1,200 tokens move from reserved to used on `eval-runner`, and the Requests
+  estimate (SPEC §5.4, AC 15b): about 1,600 tokens move from reserved to used on `eval-runner`, and the Requests
   screen shows three `499 client_disconnected` rows with estimated usage. Letting the hold run out avoids that.
 - **Reruns.** Tenant names stay taken after deactivation, so a rerun first deactivates the active tenants of earlier
   runs (exact names `support-bot`, `support-bot-2`, …) and creates the next free names (`support-bot-2`, …). Tenants
@@ -79,9 +82,10 @@ Playground tab. It lives in the page's state only: a reload forgets it.
 - **Served:** alias `mock`, any prompt.
 - **Fallback:** Chaos → `mock` to `server_error`, send with `local-fallback`: `mock-b` answers after 2 attempts.
 - **502:** the same chaos setting, sent with `mock` (no second target). Set `mock` back to `ok` afterwards.
-- **429s:** a tenant with `--daily-limit 600 --rpm 3`. Checking the key calls `/v1/models`, which counts against the
+- **429s:** a tenant with `--daily-limit 700 --rpm 3`. Checking the key calls `/v1/models`, which counts against the
   RPM, so the third quick send is `rate_limited` (Retry-After about 20 s). Wait, then send again until the budget runs
-  out: each send reserves about 530 tokens and bills 30, so below ~530 left the answer is `budget_exceeded`.
+  out: each send reserves about 630 tokens (the Playground's answer cap of 512 + the prompt) and bills 30, so below
+  ~630 left the answer is `budget_exceeded`.
 - Deactivate test tenants afterwards: `tenants deactivate --name <name>`.
 
 ## End-to-end smoke test (`scripts/verify.sh e2e`)

@@ -19,11 +19,11 @@ Direction changed on 2026-12-26: Weir is a product that real clients use, not a 
 
 ### What the spending limit guarantees, and what it doesn't
 - **Reserved first.** Every request reserves what it can cost before it goes upstream, and is refused if that doesn't fit (§5.4). Concurrent requests can't jointly reserve more than the limit (criterion 8).
+- **The answer is bounded by the limit the provider is sent**, thinking included: the client's own `max_completion_tokens` / `max_tokens`, or the alias's cap (default 4,096) when the client sends none (§5.1). The reservation holds that limit in full.
 - **The prompt part is a measured margin, not a proof.** Weir counts the prompt with its own tokenizer and adds a margin for what the providers count differently. All 70 kinds of text measured on 2026-12-26 fit; rare languages and text crafted against the margin don't (ADR-0008).
 - **What can't be estimated isn't sent.** Images, audio, files, tools the provider runs itself, and any field Weir doesn't know → 400 (§5.1).
 - **If a request still costs more than it reserved**, the surplus is counted at settlement and can push the day over its limit. At worst by the sum of (real cost − reservation) over the requests running at that moment: if prompts cost 20 % more than reserved, a 200,000 limit ends at 240,000 at most, and only when all of it was held by prompts (§12). From then on every request gets `429 budget_exceeded` until 00:00 UTC. The surplus isn't carried into the next day.
 - The limit is meant to be **money** (USD, per day or month), not tokens: a token limit means a different amount of money for every model. Today the budget is still a daily token budget (§5.4); moving it to integer micro-USD is planned (roadmap step C2).
-- **The answer** is bounded only when the client sends `max_completion_tokens` / `max_tokens`. Without a limit it can use more than its reservation (§12); capping it upstream is part of roadmap step C1.
 - When Weir can't meter, it refuses: database unreachable → 503, nothing goes upstream unmetered (§5.1, §5.2).
 
 ### The operator's workflow
@@ -130,8 +130,9 @@ Request handling:
   - `null` and `[]` mean "not set" and always pass: SDKs send them when they replay an assistant message.
 - Before the tree is built, one pass with `Utf8JsonReader` counts the body's JSON values (every object, array, string, number and literal; property names don't count) and its nesting depth. More than `MaxRequestJsonValues` (config, default 100,000) values or nesting deeper than `MaxRequestJsonDepth` (config, default 64, at most 64: the body is serialized again for every upstream attempt, and System.Text.Json serializes 64 levels by default) → 400. Why: the tree costs ~100–250 bytes per value whatever the value holds, so its size follows the number of values, not the bytes; without the limit a 4 MiB body of tiny values became a 120–280 MiB tree (§12). 100,000 is well above legitimate large requests: 2,000 messages with tool calls plus 128 tool definitions are ~40,000 values (tested).
 - Per attempt, replace `model` (the alias) with the target's real model id. The body is serialized compactly with System.Text.Json's relaxed encoder: HTML-sensitive and non-ASCII characters stay raw UTF-8 instead of `\uXXXX` (the body is JSON for an API, never HTML; the default encoder made 4 MiB of `<` a 24 MiB payload, §12). Characters outside the Basic Multilingual Plane (emoji) are still written as surrogate escapes; System.Text.Json has no option to avoid that.
-- Completion budget for the estimate = (`max_completion_tokens` ?? `max_tokens` ?? `DefaultCompletionReserve` (config, default 512)) × `n` (default 1), saturating instead of overflowing. v0 does **not** inject a limit into the upstream request (see §13).
-- `max_completion_tokens`, `max_tokens` and `n` must each be absent, `null` or a positive integer (a JSON number without fraction or exponent that fits 64 bits); anything else → 400. Both limits are checked even when one wins: the body goes upstream unchanged, and a value Weir ignored could still be honoured by a lenient provider.
+- **Completion limit** (ADR-0008). A request without one (`max_completion_tokens` and `max_tokens` absent or `null`) gets the alias's cap: Weir sets `max_completion_tokens` = `CompletionCaps.Aliases.<alias>` ?? `CompletionCaps.Default` (config, default 4,096) in the body every target receives, and removes a `null` `max_tokens` (Gemini refuses a request with both fields). A limit the client sends goes upstream unchanged, also above the cap. The cap is fixed: it doesn't shrink to fit the remaining budget. Startup fails on a cap ≤ 0 or a cap for an unknown alias.
+- Completion budget for the estimate = (`max_completion_tokens` ?? `max_tokens`) × `n` (default 1), read from the body that goes upstream, so what is reserved is what the provider was told. Saturating instead of overflowing. Groq and Gemini both honour the limit and count thinking against it (measured 2026-12-26).
+- `max_completion_tokens`, `max_tokens` and `n` must each be absent, `null` or a positive integer (a JSON number without fraction or exponent that fits 64 bits); anything else → 400. Both limits are checked even when one wins: the client's values go upstream unchanged, and one that Weir ignored could still be honoured by a lenient provider.
 - `stream: true` → 400.
 
 Response:
@@ -292,7 +293,7 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
       { "Provider": "primary",   "Model": "openai/gpt-oss-120b",   "InputPer1M": 0.33, "OutputPer1M": 0.71 },
       { "Provider": "secondary", "Model": "gemini-3.5-flash-lite", "InputPer1M": 0.30, "OutputPer1M": 2.50 }
     ],
-    "DefaultCompletionReserve": 512,
+    "CompletionCaps": { "Default": 4096, "Aliases": {} },
     "PromptEstimate": { "TextFactor": 1.5, "TokensPerRequest": 100, "TokensPerMessage": 8 },
     "EstimatorExactCountMaxChars": 262144,
     "MaxRequestBodyBytes": 4194304,
@@ -411,6 +412,7 @@ Integration tests: WebApplicationFactory + Testcontainers PostgreSQL + in-proces
 5b. **Request id:** every `/v1/*` response, errors included, carries `x-weir-request-id` = the trace id of the request span (an incoming `traceparent`'s trace id when one is sent); the request's log row has the same `trace_id`, on the settle, release and plain-insert paths. Health responses don't carry it.
 6. Budget exhausted → 429 `budget_exceeded` with `Retry-After`; the fake provider received no call.
 7. A single request whose estimate exceeds the daily limit → 400 `invalid_request`.
+7b. **Completion cap:** a request without a completion limit reaches every target with `max_completion_tokens` = the alias's cap and without `max_tokens`, and reserves cap × `n`; a provider that writes as much as it is allowed to can't push `used_tokens` over the daily limit. A limit the client sends arrives unchanged, also above the cap, and is what is reserved. A cap ≤ 0 or for an unknown alias fails at startup.
 8. **Concurrency** (real PostgreSQL): the budget fits exactly N requests at the estimate (computed with the app's own estimator); the fake returns usage equal to the estimate; fire 10×N requests in parallel → exactly N succeed, the rest get 429 `budget_exceeded`, `used_tokens` = N × estimate, `reserved_tokens` = 0. The same holds when the burst is the day's first traffic and no `daily_usage` row exists yet.
 9. **Day rollover:** reserve before UTC midnight, finish after it (controlled with `TimeProvider`) → the reservation's day is settled; the new day's row is untouched.
 10. Provider response without `usage` → estimate used, `usage_estimated = true`. A 2xx whose body isn't a JSON object → 502 `upstream_invalid_response`, secondary **not** called, the estimate settled, `usage_estimated = true`.
@@ -513,8 +515,9 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 
 ## 12. Known limitations (v0) — copy into the README
 - **Single replica.** Rate limiter, tenant cache and startup migrations assume one instance. The gateway is a single point of failure.
-- **Thinking tokens make overrun the normal case.** Both Groq models think at their default level; `gemini-3.5-flash-lite` used about 7 thinking tokens for a one-sentence answer (2026-12-23); a one-line answer cost up to ~360 thinking tokens in the first smoke test (§5.4, `docs/pricing-sources.md`). A request without `max_tokens` reserves `DefaultCompletionReserve`, which thinking can exceed. Clients can lower thinking with `reasoning_effort`.
-- **Budget overrun is possible, and its bound is loose.** Actual usage can exceed the estimate: no completion limit is sent upstream, so a request without `max_tokens` reserves `DefaultCompletionReserve` but can produce up to the model's maximum output; a prompt can cost more than its margin (next point). The worst case per tenant is roughly (requests in flight at once) × (model's maximum output) — the RPM limit caps the arrival rate, not the overlap. `used` can go over the limit; later requests are then refused. `request_log.estimated_tokens` records the estimate so the gap can be measured (§13).
+- **Thinking tokens count against the completion limit.** Both Groq models think at their default level, and Gemini can. With a small `max_tokens` the whole limit can go to thinking: the answer is empty (`finish_reason: length`), but billed. Clients can lower thinking with `reasoning_effort`.
+- **Capped answers.** A request without its own limit stops at the alias's cap (4,096 by default). A client that needs longer answers sends its own limit; at the measured speeds more than about 6,000 tokens may not fit `Timeouts.AttemptSeconds` until streaming exists.
+- **The bound on the answer relies on the provider.** Weir sends the limit and reserves it; a provider that ignored it could bill more than was reserved. Check it before adding a provider or model (ADR-0008).
 - **Leaked reservations.** If the process dies between reserve and settle, or settlement fails, the reservation stays until the UTC day rolls over. It errs toward over-counting. A shutdown grace period ≥ 65 s (§9) keeps deploys from causing this, but doesn't cover crashes. (v2: reservation rows with a TTL.)
 - **Counted but maybe not billed.** An attempt that was sent and then timed out, broke off or lost its client is settled at the estimate, because the provider may have billed it (ADR-0003). If the provider didn't bill it, the tenant has lost that budget. With fallback, a request can cost up to (number of targets) × estimate. An unreliable provider therefore uses up tenants' budgets; the circuit breaker limits how often.
 - **The prompt margin is measured, not proven.** A provider's tokenizer can split a text more finely than §5.4 assumes, or a provider can change its tokenizer or chat template. All 70 kinds of text measured on 2026-12-26 fit. On Gemini, Armenian cost about 1.16 times and Abkhaz about 2.05 times the text's share of the reservation, long runs of mixed punctuation up to 3.8 times and text crafted against the margin up to 6.7 times (ADR-0008); on Groq the text count is exact.
@@ -539,7 +542,7 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 
 ## 13. Open questions
 - ~~Which real providers?~~ Resolved in v0.3: primary Groq, secondary Google Gemini (OpenAI-compatible endpoint) — two companies for real failure isolation (§5.5). Model ids and prices set in v0.5 (step 4.4, §5.5).
-- Should the gateway inject a completion limit when the client sends none? v0: no, reserve the default instead — injecting one would break the "change only the base URL" promise. Revisit with real usage data from `request_log.estimated_tokens` vs. actual tokens.
+- ~~Should the gateway inject a completion limit when the client sends none?~~ Resolved in v0.39: yes, a fixed cap per alias (§5.1, ADR-0008). Real use showed that a reservation without one doesn't hold: 6 of 13 such requests cost more than they had reserved.
 
 ## 14. Weir Console (milestone before deploy)
 

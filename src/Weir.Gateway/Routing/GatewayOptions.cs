@@ -40,11 +40,8 @@ public sealed class GatewayOptions
     /// </summary>
     public long MaxResponseBodyBytes { get; set; } = 4 * 1024 * 1024;
 
-    /// <summary>
-    /// Completion tokens reserved when the request sets neither <c>max_completion_tokens</c> nor <c>max_tokens</c>
-    /// (SPEC §5.1).
-    /// </summary>
-    public long DefaultCompletionReserve { get; set; } = 512;
+    /// <summary>Completion limits for requests that have none of their own (SPEC §5.1, ADR-0008).</summary>
+    public CompletionCapOptions CompletionCaps { get; set; } = new();
 
     /// <summary>The margin on the locally counted prompt (SPEC §5.4, ADR-0008).</summary>
     public PromptEstimateOptions PromptEstimate { get; set; } = new();
@@ -60,6 +57,19 @@ public sealed class GatewayOptions
 
     /// <summary>One circuit breaker per provider (SPEC §5.5).</summary>
     public CircuitBreakerOptions CircuitBreaker { get; set; } = new();
+}
+
+/// <summary>
+/// The <c>max_completion_tokens</c> Weir sends, and reserves, for a request without a completion limit. Fixed per alias:
+/// it never shrinks to fit the remaining budget, and never touches a limit the client sent (ADR-0008).
+/// </summary>
+public sealed class CompletionCapOptions
+{
+    /// <summary>For every alias without a cap of its own. Thinking tokens count against it.</summary>
+    public long Default { get; set; } = 4096;
+
+    /// <summary>Alias → cap.</summary>
+    public Dictionary<string, long> Aliases { get; set; } = new(StringComparer.Ordinal);
 }
 
 /// <summary>

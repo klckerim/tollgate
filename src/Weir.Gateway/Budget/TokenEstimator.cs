@@ -16,8 +16,8 @@ public readonly record struct TokenEstimate(long PromptTokens, long CompletionTo
 
 /// <summary>
 /// Estimates the most tokens a chat completion can cost: the prompt, counted locally with a margin for what the
-/// providers count differently, plus the completion budget (<c>max_completion_tokens</c> ?? <c>max_tokens</c> ??
-/// <c>DefaultCompletionReserve</c>) × <c>n</c> (SPEC §5.1, §5.4, ADR-0008).
+/// providers count differently, plus the completion limit the provider is sent (<c>max_completion_tokens</c> ??
+/// <c>max_tokens</c>) × <c>n</c> (SPEC §5.1, §5.4, ADR-0008).
 /// </summary>
 /// <remarks>
 /// A text costs min(<c>TextFactor</c> × its <c>o200k_base</c> tokens + what other tokenizers split more finely, its
@@ -49,16 +49,13 @@ public sealed class TokenEstimator
     // Characters it still escapes (quotes, control characters, emoji) only make the bound looser.
     private static readonly JsonWriterOptions CompactUnescaped = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    private readonly long _defaultCompletionReserve;
     private readonly int _maxExactChars;
     private readonly PromptEstimateOptions _margin;
 
-    public TokenEstimator(long defaultCompletionReserve, int maxExactChars, PromptEstimateOptions margin)
+    public TokenEstimator(int maxExactChars, PromptEstimateOptions margin)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(defaultCompletionReserve);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxExactChars);
         ArgumentNullException.ThrowIfNull(margin);
-        _defaultCompletionReserve = defaultCompletionReserve;
         _maxExactChars = maxExactChars;
         _margin = margin;
     }
@@ -69,8 +66,9 @@ public sealed class TokenEstimator
     public static void Warm() => _ = O200kBase.Value;
 
     /// <exception cref="ArgumentException">
-    /// <c>max_completion_tokens</c>, <c>max_tokens</c> or <c>n</c> is invalid; validate with
-    /// <see cref="CompletionLimits.TryRead"/> first.
+    /// <c>max_completion_tokens</c>, <c>max_tokens</c> or <c>n</c> is invalid (validate with
+    /// <see cref="CompletionLimits.TryRead"/> first), or there is no completion limit: then nothing bounds the answer,
+    /// so there is nothing to reserve (<see cref="CompletionLimits.ApplyCap"/> sets one).
     /// </exception>
     public TokenEstimate Estimate(JsonObject body)
     {
@@ -80,7 +78,12 @@ public sealed class TokenEstimator
             throw new ArgumentException(error, nameof(body));
         }
 
-        var completion = Saturating.Multiply(limits.MaxTokens ?? _defaultCompletionReserve, limits.Choices);
+        if (limits.MaxTokens is not { } maxTokens)
+        {
+            throw new ArgumentException("The request has no completion limit.", nameof(body));
+        }
+
+        var completion = Saturating.Multiply(maxTokens, limits.Choices);
         // One writer per request, reset for every node it measures. Stream.Null: only the count is needed; its buffer
         // grows to the largest single value, bounded by MaxRequestBodyBytes.
         using var writer = new Utf8JsonWriter(Stream.Null, CompactUnescaped);

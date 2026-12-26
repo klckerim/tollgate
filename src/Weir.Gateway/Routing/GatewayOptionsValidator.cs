@@ -110,9 +110,23 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
             errors.Add("Weir:MaxResponseBodyBytes must be between 1 and 2147483647.");
         }
 
-        if (options.DefaultCompletionReserve <= 0)
+        if (options.CompletionCaps.Default <= 0)
         {
-            errors.Add("Weir:DefaultCompletionReserve must be positive.");
+            errors.Add("Weir:CompletionCaps:Default must be positive.");
+        }
+
+        foreach (var (alias, cap) in options.CompletionCaps.Aliases)
+        {
+            if (cap <= 0)
+            {
+                errors.Add($"Weir:CompletionCaps:Aliases:{alias} must be positive.");
+            }
+
+            // A cap that applies to nothing is a typo, and the alias it was meant for would silently get the default.
+            if (!options.Aliases.ContainsKey(alias))
+            {
+                errors.Add($"Weir:CompletionCaps:Aliases:{alias} is not configured under Weir:Aliases.");
+            }
         }
 
         // Below 1 the reservation would be smaller than the tokens Weir itself counts.

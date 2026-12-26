@@ -11,7 +11,7 @@ namespace Weir.Tests.Unit;
 /// </summary>
 public sealed class PromptMarginTests
 {
-    private readonly TokenEstimator _estimator = new(512, int.MaxValue, new PromptEstimateOptions());
+    private readonly TokenEstimator _estimator = new(int.MaxValue, new PromptEstimateOptions());
 
     [Theory]
     [InlineData("🎉👩\u200d💻🇹🇷👍🏽❤️\u200d🔥😀", 40, 791, 481)]
@@ -138,5 +138,5 @@ public sealed class PromptMarginTests
     private long Text(string text) => Prompt(new JsonObject { ["role"] = "user", ["content"] = text });
 
     private long Prompt(params JsonNode[] messages) =>
-        _estimator.Estimate(new JsonObject { ["messages"] = new JsonArray(messages) }).PromptTokens;
+        _estimator.Estimate(new JsonObject { ["messages"] = new JsonArray(messages), ["max_tokens"] = 1L }).PromptTokens;
 }

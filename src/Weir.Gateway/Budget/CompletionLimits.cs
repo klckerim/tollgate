@@ -7,7 +7,7 @@ namespace Weir.Gateway.Budget;
 /// <c>max_tokens</c> and <c>n</c> (SPEC §5.1).
 /// </summary>
 /// <remarks>
-/// They are validated, not just read: the body goes upstream unchanged, so a value Weir ignored (say <c>1e5</c> or
+/// They are validated, not just read: the client's limits go upstream unchanged, so a value Weir ignored (say <c>1e5</c> or
 /// <c>"100000"</c>) could still be honoured by a lenient provider and produce tokens nobody reserved.
 /// </remarks>
 /// <param name="MaxTokens"><c>max_completion_tokens</c> ?? <c>max_tokens</c>; <see langword="null"/> when neither is set.</param>
@@ -32,6 +32,33 @@ public readonly record struct CompletionLimits(long? MaxTokens, long Choices)
         }
 
         limits = new CompletionLimits(maxCompletionTokens ?? maxTokens, choices ?? 1);
+        return true;
+    }
+
+    /// <summary>
+    /// Makes sure the body holds a completion limit: a request without one gets <c>max_completion_tokens</c> =
+    /// <paramref name="cap"/> (SPEC §5.1, ADR-0008). A limit the client sent stays as it is, also above the cap. The
+    /// reservation is read from the same body afterwards, so what is reserved is what the provider is told.
+    /// </summary>
+    /// <returns>True when the cap was set.</returns>
+    /// <exception cref="ArgumentException">A limit is invalid; validate with <see cref="TryRead"/> first.</exception>
+    public static bool ApplyCap(JsonObject body, long cap)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(cap);
+        if (!TryRead(body, out var limits, out var error))
+        {
+            throw new ArgumentException(error, nameof(body));
+        }
+
+        if (limits.MaxTokens is not null)
+        {
+            return false;
+        }
+
+        // A null one: Gemini refuses a request that has both fields.
+        body.Remove("max_tokens");
+        body["max_completion_tokens"] = cap;
         return true;
     }
 

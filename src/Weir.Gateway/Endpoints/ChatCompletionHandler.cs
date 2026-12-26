@@ -130,6 +130,9 @@ public sealed partial class ChatCompletionHandler(
                 $"This API key is not allowed to use the model '{request.Model}'."));
         }
 
+        // From here on the body has a completion limit, and the reservation is computed from that body: the provider can't
+        // bill more output than was reserved (ADR-0008).
+        CompletionLimits.ApplyCap(request.Body, aliases.CompletionCap(request.Model));
         var estimate = estimator.Estimate(request.Body);
         call.Estimate = estimate.Total;
         if (estimate.Total > tenant.DailyTokenLimit)
