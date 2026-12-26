@@ -16,7 +16,8 @@ public static class BudgetExtensions
         builder.Services.AddSingleton(services =>
         {
             var gateway = services.GetRequiredService<IOptions<GatewayOptions>>().Value;
-            return new TokenEstimator(gateway.DefaultCompletionReserve, gateway.EstimatorExactCountMaxChars);
+            return new TokenEstimator(
+                gateway.DefaultCompletionReserve, gateway.EstimatorExactCountMaxChars, gateway.PromptEstimate);
         });
         builder.Services.AddHostedService<TokenizerWarmup>();
         return builder;

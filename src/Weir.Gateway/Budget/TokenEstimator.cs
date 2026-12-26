@@ -3,6 +3,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.ML.Tokenizers;
+using Weir.Gateway.Routing;
 
 namespace Weir.Gateway.Budget;
 
@@ -14,26 +15,33 @@ public readonly record struct TokenEstimate(long PromptTokens, long CompletionTo
 }
 
 /// <summary>
-/// Estimates a chat completion's token use: prompt tokens counted locally with <c>o200k_base</c> over the text content
-/// of all messages (plus the names and arguments of earlier tool calls), plus the UTF-8 byte length of the JSON of
-/// <c>tools</c>, the legacy <c>functions</c>, the legacy <c>function_call</c> of earlier assistant messages,
-/// <c>response_format</c> and every content part that isn't text, plus the completion budget
-/// (<c>max_completion_tokens</c> ?? <c>max_tokens</c> ?? <c>DefaultCompletionReserve</c>) × <c>n</c> (SPEC §5.1, §5.4).
+/// Estimates the most tokens a chat completion can cost: the prompt, counted locally with a margin for what the
+/// providers count differently, plus the completion budget (<c>max_completion_tokens</c> ?? <c>max_tokens</c> ??
+/// <c>DefaultCompletionReserve</c>) × <c>n</c> (SPEC §5.1, §5.4, ADR-0008).
 /// </summary>
 /// <remarks>
-/// An estimate, not a count: other providers' tokenizers differ, and per-message formatting tokens are not counted.
-/// For JSON text the byte length is an upper bound on its tokens (see below); for an image it is no token count at all:
-/// a base64 data URI is over-estimated, an image given by URL under-estimated (SPEC §12). Settlement with the
-/// provider's reported usage corrects the total.
+/// A text costs min(<c>TextFactor</c> × its <c>o200k_base</c> tokens + what other tokenizers split more finely, its
+/// UTF-8 bytes); see <see cref="PromptCounter"/>. Every text field of every message counts, and so do the names,
+/// arguments and ids of earlier tool calls. <c>tools</c>, <c>tool_choice</c>, their legacy forms <c>functions</c> and
+/// <c>function_call</c>, <c>response_format</c> and anything that isn't text count the UTF-8 byte length of their JSON.
+/// On top come <c>TokensPerRequest</c> and <c>TokensPerMessage</c> for the provider's chat template.
+/// <para>
+/// The margin is measured, not proven: a provider's tokenizer may still split a text more finely. Settlement with the
+/// reported usage corrects the total. Requests whose cost isn't in the request at all (an image, a provider-run search)
+/// never get here: <see cref="Endpoints.MeteredFields"/> refuses them.
+/// </para>
 /// <para>
 /// Tokenizing costs CPU in proportion to the text (about 0.25–0.4 µs per character for adversarial input). Only the
-/// first <c>maxExactChars</c> characters of a request are counted exactly; a text that doesn't fit in what is left of
-/// that allowance is bounded by its UTF-8 byte count instead. That is an upper bound, because <c>o200k_base</c> is a
-/// byte-level BPE whose every token covers at least one byte, so only very large prompts are over-reserved.
+/// first <c>maxExactChars</c> characters of a request are tokenized; a text that doesn't fit in what is left of that
+/// allowance costs its UTF-8 byte count. That is an upper bound for any tokenizer whose every token covers at least one
+/// byte, as <c>o200k_base</c>'s do, so only very large prompts are over-reserved.
 /// </para>
 /// </remarks>
 public sealed class TokenEstimator
 {
+    /// <summary>In a run of one character, other tokenizers need a token for about this many characters.</summary>
+    private const long RunCharsPerToken = 16;
+
     // Loading the vocabulary is expensive; one instance serves every estimator and request.
     private static readonly Lazy<Tokenizer> O200kBase = new(() => TiktokenTokenizer.CreateForEncoding("o200k_base"));
 
@@ -43,13 +51,16 @@ public sealed class TokenEstimator
 
     private readonly long _defaultCompletionReserve;
     private readonly int _maxExactChars;
+    private readonly PromptEstimateOptions _margin;
 
-    public TokenEstimator(long defaultCompletionReserve, int maxExactChars)
+    public TokenEstimator(long defaultCompletionReserve, int maxExactChars, PromptEstimateOptions margin)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(defaultCompletionReserve);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxExactChars);
+        ArgumentNullException.ThrowIfNull(margin);
         _defaultCompletionReserve = defaultCompletionReserve;
         _maxExactChars = maxExactChars;
+        _margin = margin;
     }
 
     /// <summary>
@@ -73,10 +84,13 @@ public sealed class TokenEstimator
         // One writer per request, reset for every node it measures. Stream.Null: only the count is needed; its buffer
         // grows to the largest single value, bounded by MaxRequestBodyBytes.
         using var writer = new Utf8JsonWriter(Stream.Null, CompactUnescaped);
-        var counter = new PromptCounter(_maxExactChars, writer);
-        var prompt = counter.Count(body["messages"])
+        var counter = new PromptCounter(_maxExactChars, _margin, writer);
+        var prompt = _margin.TokensPerRequest
+            + counter.Count(body["messages"])
             + counter.JsonByteCount(body["tools"])
+            + counter.JsonByteCount(body["tool_choice"])
             + counter.JsonByteCount(body["functions"])
+            + counter.JsonByteCount(body["function_call"])
             + counter.JsonByteCount(body["response_format"]);
         return new TokenEstimate(prompt, completion);
     }
@@ -86,9 +100,16 @@ public sealed class TokenEstimator
     /// Text is tokenized; everything else, including a malformed value where text belongs, is counted by its JSON size:
     /// never zero for content a lenient provider might accept and bill.
     /// </remarks>
-    private struct PromptCounter(int maxExactChars, Utf8JsonWriter writer)
+    private struct PromptCounter(int maxExactChars, PromptEstimateOptions margin, Utf8JsonWriter writer)
     {
         private long _exactCharsLeft = maxExactChars;
+
+        /// <summary>
+        /// The most expensive name of a called tool, and how many tool results there are: Groq's template repeats the
+        /// name in the header of every result.
+        /// </summary>
+        private long _toolName;
+        private long _toolResults;
 
         public long Count(JsonNode? messages)
         {
@@ -100,47 +121,91 @@ public sealed class TokenEstimator
             long tokens = 0;
             foreach (var node in list)
             {
-                // The indexer throws on anything but an object; a malformed message is the provider's to reject.
-                if (node is not JsonObject message)
+                // Anything but an object is refused before the estimate (MeteredFields).
+                if (node is JsonObject message)
                 {
-                    continue;
+                    tokens += margin.TokensPerMessage + CountMessage(message);
                 }
+            }
 
-                if (message["content"] is JsonArray parts)
-                {
-                    foreach (var part in parts)
-                    {
-                        // Anything that isn't a text part (an image, audio, a file, or a malformed part) counts by size.
-                        tokens += part is JsonObject textPart && StringOf(textPart["type"]) == "text"
-                            ? CountText(textPart["text"])
-                            : JsonByteCount(part);
-                    }
-                }
-                else
-                {
-                    tokens += CountText(message["content"]);
-                }
+            return tokens + _toolResults * _toolName;
+        }
 
-                // Earlier tool calls are sent back to the model as text; in agent loops they are often most of the history.
-                if (message["tool_calls"] is JsonArray toolCalls)
+        private long CountMessage(JsonObject message)
+        {
+            long tokens = 0;
+            foreach (var (name, value) in message)
+            {
+                tokens += (name, value) switch
                 {
-                    foreach (var call in toolCalls)
-                    {
-                        if (call is JsonObject toolCall && toolCall["function"] is JsonObject function)
-                        {
-                            tokens += CountText(function["name"]) + CountText(function["arguments"]);
-                        }
-                    }
-                }
+                    ("role", JsonValue) => CountRole(value),
+                    ("content", JsonArray parts) => CountParts(parts),
+                    // Sent back to the model as text; in agent loops they are often most of the history.
+                    ("tool_calls", JsonArray calls) => CountToolCalls(calls),
+                    ("function_call", JsonObject call) => CountFunctionCall(call),
+                    _ => CountText(value),
+                };
+            }
 
-                // The deprecated single function call of an earlier assistant message: counted by size, like `functions`.
-                tokens += JsonByteCount(message["function_call"]);
+            if (StringOf(message["role"]) == "tool")
+            {
+                _toolResults++;
             }
 
             return tokens;
         }
 
-        /// <summary>The <c>o200k_base</c> tokens of a string; anything else but null counts its JSON size.</summary>
+        /// <summary>The roles providers know are part of the per-message overhead; anything else isn't free.</summary>
+        private readonly long CountRole(JsonNode role) => StringOf(role) switch
+        {
+            "system" or "developer" or "user" or "assistant" or "tool" or "function" => 0,
+            _ => JsonByteCount(role),
+        };
+
+        private long CountParts(JsonArray parts)
+        {
+            long tokens = 0;
+            foreach (var part in parts)
+            {
+                // Only text and refusals pass MeteredFields; the size keeps anything else from being free.
+                tokens += part is JsonObject textPart && StringOf(textPart["type"]) is "text" or "refusal"
+                    ? CountText(textPart["text"]) + CountText(textPart["refusal"])
+                    : JsonByteCount(part);
+            }
+
+            return tokens;
+        }
+
+        private long CountToolCalls(JsonArray calls)
+        {
+            long tokens = 0;
+            foreach (var call in calls)
+            {
+                if (call is JsonObject toolCall && toolCall["function"] is JsonObject function)
+                {
+                    var name = CountText(function["name"]);
+                    _toolName = Math.Max(_toolName, name);
+                    // The template wraps every call like a message of its own.
+                    tokens += margin.TokensPerMessage + name + CountText(function["arguments"])
+                        + CountText(toolCall["id"]) + JsonByteCount(toolCall["extra_content"]);
+                }
+                else
+                {
+                    tokens += JsonByteCount(call);
+                }
+            }
+
+            return tokens;
+        }
+
+        /// <summary>The deprecated single call of an assistant message, by size like the deprecated <c>functions</c>.</summary>
+        private long CountFunctionCall(JsonObject call)
+        {
+            _toolName = Math.Max(_toolName, JsonByteCount(call["name"]));
+            return JsonByteCount(call);
+        }
+
+        /// <summary>The cost of a string; anything else but null counts its JSON size.</summary>
         private long CountText(JsonNode? node) =>
             node is JsonValue value && value.TryGetValue(out string? text) ? Count(text) : JsonByteCount(node);
 
@@ -165,13 +230,54 @@ public sealed class TokenEstimator
                 return 0;
             }
 
+            long bytes = Encoding.UTF8.GetByteCount(text);
             if (text.Length > _exactCharsLeft)
             {
-                return Encoding.UTF8.GetByteCount(text);
+                return bytes;
             }
 
             _exactCharsLeft -= text.Length;
-            return CountExactly(text);
+            var (split, runs) = SplitMoreFinelyElsewhere(text);
+            return Math.Min(bytes, (long)Math.Ceiling(margin.TextFactor * CountExactly(text)) + runs / RunCharsPerToken + split);
+        }
+
+        /// <summary>
+        /// What <c>o200k_base</c> packs into long tokens and Gemini's tokenizer doesn't (measured, ADR-0008): every
+        /// digit is a token of its own; so is every change from one kind of whitespace to another; a whitespace
+        /// character other than space, tab and line feed (carriage return, no-break space, the ideographic space of
+        /// Chinese and Japanese text) is one token per UTF-8 byte, and breaks the run it stands in; a run of one
+        /// character needs a token for every 16 or so.
+        /// </summary>
+        private static (long Split, long Runs) SplitMoreFinelyElsewhere(string text)
+        {
+            long split = 0;
+            long runs = 0;
+            var previous = Rune.ReplacementChar;
+            foreach (var rune in text.EnumerateRunes())
+            {
+                if (Rune.IsDigit(rune))
+                {
+                    split++;
+                }
+                else if (Rune.IsWhiteSpace(rune) && !IsPlainSpace(rune))
+                {
+                    split += rune.Utf8SequenceLength + 1;
+                }
+                else if (rune == previous)
+                {
+                    runs++;
+                }
+                else if (IsPlainSpace(rune) && IsPlainSpace(previous))
+                {
+                    split++;
+                }
+
+                previous = rune;
+            }
+
+            return (split, runs);
+
+            static bool IsPlainSpace(Rune rune) => rune.Value is ' ' or '\t' or '\n';
         }
     }
 

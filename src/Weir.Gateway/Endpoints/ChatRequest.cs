@@ -5,8 +5,9 @@ using Weir.Gateway.Budget;
 namespace Weir.Gateway.Endpoints;
 
 /// <summary>
-/// A parsed chat-completion request. The body is kept as a <see cref="JsonObject"/> so unknown fields reach the
-/// provider untouched (SPEC §5.1).
+/// A parsed chat-completion request. The body is kept as a <see cref="JsonObject"/>, so the fields Weir doesn't
+/// interpret reach the provider as the client sent them (SPEC §5.1). Which fields may is <see cref="MeteredFields"/>'s
+/// decision.
 /// </summary>
 public sealed class ChatRequest
 {

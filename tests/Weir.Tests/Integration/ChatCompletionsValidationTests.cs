@@ -102,7 +102,7 @@ public sealed class ChatCompletionsValidationTests(PostgresFixture postgres)
 
     [Theory]
     [InlineData(""","messages":[{"role":"user","content":"\ud83d\ude00 \u00e7\n"}]""")]
-    [InlineData(""","messages":[{"role":"user","content":"hi"}],"tools":[{"\ud83d\ude00":"\"quoted\""}]""")]
+    [InlineData(""","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"\ud83d\ude00":"\"quoted\""}}]""")]
     public async Task Escaped_surrogate_pairs_pass_validation(string fields)
     {
         await using var gateway = await StartAsync();

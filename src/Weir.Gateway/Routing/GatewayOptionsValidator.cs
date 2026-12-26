@@ -14,6 +14,11 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
 
     private const double MinBreakerSeconds = 0.5;
 
+    /// <summary>Far above any measured ratio; a larger value is a typo.</summary>
+    private const double MaxPromptTextFactor = 100;
+
+    private const long MaxPromptOverheadTokens = 100_000;
+
     /// <summary>A day, Polly's upper bound for the sampling and break durations.</summary>
     private const double MaxBreakerSeconds = 86_400;
 
@@ -108,6 +113,22 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
         if (options.DefaultCompletionReserve <= 0)
         {
             errors.Add("Weir:DefaultCompletionReserve must be positive.");
+        }
+
+        // Below 1 the reservation would be smaller than the tokens Weir itself counts.
+        if (options.PromptEstimate.TextFactor is not (>= 1 and <= MaxPromptTextFactor))
+        {
+            errors.Add($"Weir:PromptEstimate:TextFactor must be between 1 and {MaxPromptTextFactor}.");
+        }
+
+        if (options.PromptEstimate.TokensPerRequest is < 0 or > MaxPromptOverheadTokens)
+        {
+            errors.Add($"Weir:PromptEstimate:TokensPerRequest must be between 0 and {MaxPromptOverheadTokens}.");
+        }
+
+        if (options.PromptEstimate.TokensPerMessage is < 0 or > MaxPromptOverheadTokens)
+        {
+            errors.Add($"Weir:PromptEstimate:TokensPerMessage must be between 0 and {MaxPromptOverheadTokens}.");
         }
 
         if (options.EstimatorExactCountMaxChars <= 0)

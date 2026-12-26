@@ -46,6 +46,9 @@ public sealed class GatewayOptions
     /// </summary>
     public long DefaultCompletionReserve { get; set; } = 512;
 
+    /// <summary>The margin on the locally counted prompt (SPEC §5.4, ADR-0008).</summary>
+    public PromptEstimateOptions PromptEstimate { get; set; } = new();
+
     /// <summary>
     /// Characters per request the estimator tokenizes exactly; text beyond them is bounded by its UTF-8 byte count, so
     /// a huge prompt can't cost seconds of CPU (SPEC §5.4).
@@ -57,6 +60,22 @@ public sealed class GatewayOptions
 
     /// <summary>One circuit breaker per provider (SPEC §5.5).</summary>
     public CircuitBreakerOptions CircuitBreaker { get; set; } = new();
+}
+
+/// <summary>
+/// What a reservation adds to the prompt tokens Weir counts itself, because providers count more (measured on Groq and
+/// Gemini, ADR-0008). Raise it when <c>weir.budget.overruns</c> shows prompts above their reservation.
+/// </summary>
+public sealed class PromptEstimateOptions
+{
+    /// <summary>Tokens reserved per <c>o200k_base</c> token of text; never more than the text's UTF-8 bytes.</summary>
+    public double TextFactor { get; set; } = 1.5;
+
+    /// <summary>The chat template around a request; Groq's is 67 tokens.</summary>
+    public long TokensPerRequest { get; set; } = 100;
+
+    /// <summary>The template around each message, and around each earlier tool call in it.</summary>
+    public long TokensPerMessage { get; set; } = 8;
 }
 
 /// <summary>

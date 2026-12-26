@@ -286,7 +286,7 @@ pause
 step "POST /v1/chat/completions, model 'fast' → Groq" \
   "a real upstream call: 200, the provider's body, x-weir-* headers, tokens settled and the cost logged (AC 5)."
 chat_body "$WORK/fast.json" fast "In two sentences: what does an LLM gateway do?"
-# gpt-oss is a reasoning model: low effort leaves room for the answer within max_tokens. Unknown fields pass through.
+# gpt-oss is a reasoning model: low effort leaves room for the answer within max_tokens. Weir passes the field on.
 jq '. + {reasoning_effort: "low"}' "$WORK/fast.json" >"$WORK/fast2.json"
 request POST /v1/chat/completions "$MAIN_KEY" "$WORK/fast2.json"
 expect_status 200

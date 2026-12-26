@@ -1,6 +1,6 @@
 # Roadmap — Weir as a product
 
-Direction (owner, 2026-12-26): Weir is a self-hosted, OpenAI-compatible LLM gateway for small teams that never goes over its spending limit (SPEC §0). No deploy for now; the goal is a gateway real clients use locally. This file holds the design of every planned step. SPEC.md stays the source of truth for what is built: a step updates SPEC (and writes its ADR) when it starts, not before.
+Direction (owner, 2026-12-26): Weir is a self-hosted, OpenAI-compatible LLM gateway for small teams that reserves every request against a spending limit before it is sent (SPEC §0). No deploy for now; the goal is a gateway real clients use locally. This file holds the design of every planned step. SPEC.md stays the source of truth for what is built: a step updates SPEC (and writes its ADR) when it starts, not before.
 
 **Status of every step below: planned, not started** (unless its own line says otherwise).
 
@@ -10,7 +10,7 @@ A1 + A3 → C1 → A2 → C2 → B0 → B → D → E
 
 - A1 + A3 come first so the current gateway can be tried with a real client (Open WebUI, streaming off) before anything new is built.
 - **Everything after C1 may be reordered by what real use shows.**
-- C1 (completion cap) comes before streaming (A2) because it closes today's budget overrun, which the product promise depends on; streaming then builds on a budget that holds.
+- C1 (completion cap) comes before streaming (A2) because it closes the budget overrun seen in the trial, which the spending limit depends on; streaming then builds on a budget that holds.
 
 ## How a step ends (CLAUDE.md)
 
@@ -52,17 +52,19 @@ Status: **done** on `feat/open-webui-trial` (`samples/open-webui/`); tried and a
 
 ## C1 — Completion cap (token budget)
 
-Status: **started 2026-12-26**. Design: [ADR-0008](adr/0008-completion-cap.md) (Proposed; no code before the owner approves it). Where it differs from the points below, the ADR wins.
+Status: **started 2026-12-26**. Design: [ADR-0008](adr/0008-completion-cap.md) (Accepted 2026-12-26). Where it differs from the points below, the ADR wins.
 
-Why: the product promise is "never goes over its spending limit". Today a request without `max_completion_tokens` / `max_tokens` reserves `DefaultCompletionReserve` (512) but can produce up to the model's maximum output, so `used_tokens` can pass `daily_token_limit` (SPEC §12 "Budget overrun is possible", §13).
+Why: a spending limit is only worth something if a request can't cost more than it reserved. Before C1 a request without `max_completion_tokens` / `max_tokens` reserves `DefaultCompletionReserve` (512) but can produce up to the model's maximum output, so `used_tokens` can pass `daily_token_limit` (SPEC §12 "Budget overrun is possible", §13).
 
 1. **First a red test** that shows today's overrun: a tenant with a budget that fits one request at the estimate, a request without a completion limit, a fake provider that (like a real one) produces more completion tokens than the reservation → today `used_tokens` > `daily_token_limit`. The test asserts `used_tokens` ≤ the limit and fails before the fix.
-2. **Fixed cap per alias, with a default that doesn't cut normal answers.** It never shrinks to fit the remaining budget (owner, 2026-12-26). The default (4,096 proposed) and the place of the setting in configuration are in ADR-0008.
+2. **Fixed cap per alias, with a default that doesn't cut normal answers:** 4,096 (owner, 2026-12-26). It never shrinks to fit the remaining budget.
 3. **The cap goes upstream only when the client sends no limit.** A limit the client sends is never changed, even above the cap, and the reservation follows it (owner, 2026-12-26). Without one, the reservation's completion part = cap × `n`. Measured 2026-12-26: Groq and Gemini both honour `max_completion_tokens`, and thinking counts against it.
 4. **`finish_reason = length` is logged**: the request was cut by the cap (or the client's own limit). New `request_log` column (e.g. `finish_reason` of the response, or a `truncated` flag) and a metric, so an operator sees whether a cap is too small.
 5. **The prompt estimate gets a margin.** The trial's overruns came from both parts: every prompt was 71 tokens short, and two of the six went over because of that alone (ADR-0008).
 6. **Errors with numbers:** a refused reservation says how many tokens are needed and how many are left; `tenants create` warns when the daily limit is below the cap (owner, 2026-12-26).
-7. What stays: the reserve / settle / release statements and the token budget.
+7. **General rule: Weir forwards nothing whose token cost it can't estimate** (owner, 2026-12-26). Images, audio, files, tools the provider runs itself, `extra_body` and every unknown field → 400. An allow-list; what passed before and what it cost is listed in ADR-0008.
+8. **The claim is honest everywhere** (owner, 2026-12-26): reserved before sending, the answer bounded by the limit sent to the provider, the prompt a measured margin and not a proof, deviations visible in `weir.budget.overruns`. SPEC §0 and §12 say what a deviation can cost at worst.
+9. What stays: the reserve / settle / release statements and the token budget.
 - Trade-off: a larger cap reserves more per request, so a tenant near its limit is refused earlier; settlement gives the unused part back.
 - Touches: `CompletionLimits`, the handler (body rewrite), `GatewayOptions` + validator, the response reader (`finish_reason`), `request_log` + migration, SPEC §5.1, §5.4, §12, §13.
 
@@ -92,6 +94,7 @@ Status: planned, not started. New ADR at the start of the step.
 - **Unit: integer micro-USD** (`bigint`, 1 USD = 1,000,000). No floats anywhere in budget arithmetic.
 - **Prices** as integer micro-USD per 1M tokens (`$0.17 / 1M` = 170,000). Cost = ceil(tokens × price / 1,000,000), computed without overflow (numeric / `Int128`), saturating. Rounding up errs toward over-counting by at most 1 µUSD per attempt, and is deterministic so tests can compute exact fits.
 - **Reserve** = estimated prompt tokens × the highest input price among the alias's targets + completion budget (C1's cap × `n`) × the highest output price among them. The maximum, because a released reservation is handed on to the next target (ADR-0003), so it must cover whichever target serves. Re-reservation after a billed attempt uses the same rule.
+- **`service_tier` changes the price per token, not the tokens** (OpenAI, Groq). It is allowed today because the budget counts tokens; with a money budget it has to be refused, fixed or priced.
 - **Settle** = actual tokens × the serving target's price; an attempt billed at the estimate costs estimate × that target's price.
 - **Every alias target must have a price** (startup validation); `0` is allowed (MockProvider). Without a price a money limit can't be enforced.
 - **Price snapshot in `request_log`**: `cost_micros` (the charge, all attempts) + the final target's input and output price at request time. Prices still come from configuration and change with a restart.

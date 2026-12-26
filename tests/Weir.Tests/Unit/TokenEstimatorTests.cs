@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.ML.Tokenizers;
 using Weir.Gateway.Budget;
+using Weir.Gateway.Routing;
 
 namespace Weir.Tests.Unit;
 
@@ -10,7 +11,10 @@ public sealed class TokenEstimatorTests
     private const long DefaultReserve = 512;
     private const int Unlimited = int.MaxValue;
 
-    private readonly TokenEstimator _estimator = new(DefaultReserve, Unlimited);
+    /// <summary>No margin, so these tests see what is counted; PromptMarginTests covers the margin itself.</summary>
+    private static readonly PromptEstimateOptions NoMargin = new() { TextFactor = 1, TokensPerRequest = 0, TokensPerMessage = 0 };
+
+    private readonly TokenEstimator _estimator = new(DefaultReserve, Unlimited, NoMargin);
 
     [Theory]
     // Known answers for o200k_base. The last two differ under cl100k_base (14 and 4), so they pin the encoding.
@@ -40,7 +44,8 @@ public sealed class TokenEstimatorTests
             ]}
             """));
 
-        Assert.Equal(2 + 2 + 4 + 2, estimate.PromptTokens);
+        // The tool_call_id is text a provider may bill, too: 1 token.
+        Assert.Equal(2 + 2 + 4 + 1 + 2, estimate.PromptTokens);
     }
 
     [Fact]
@@ -57,8 +62,10 @@ public sealed class TokenEstimatorTests
             ]}
             """));
 
-        // A name or arguments that aren't a string count by their JSON size: 7 is 1 byte, the object 17.
-        Assert.Equal(2 + 4 + 1 + 2 + """{"city":"Ankara"}""".Length, estimate.PromptTokens);
+        // A name or arguments that aren't a string count by their JSON size: 7 is 1 byte, the object 17. So does
+        // something that isn't a call. Each id is 1 token.
+        Assert.Equal(
+            2 + 4 + 1 + 2 + """{"city":"Ankara"}""".Length + 3 + "\"not a call\"".Length, estimate.PromptTokens);
     }
 
     [Fact]
@@ -79,7 +86,8 @@ public sealed class TokenEstimatorTests
         var estimate = _estimator.Estimate(body);
 
         // The escaped quotes inside "arguments" stay escaped in the compact JSON: \" is 2 bytes, as the client sent it.
-        Assert.Equal(2 + 2 + Encoding.UTF8.GetByteCount(FunctionCall), estimate.PromptTokens);
+        // The function's name on its result message is 4 tokens.
+        Assert.Equal(2 + 2 + 4 + Encoding.UTF8.GetByteCount(FunctionCall), estimate.PromptTokens);
     }
 
     [Theory]
@@ -106,6 +114,7 @@ public sealed class TokenEstimatorTests
         Assert.Equal(expected, _estimator.Estimate(Body(json)).PromptTokens);
     }
 
+    // MeteredFields refuses these parts before the estimate; the estimator still never counts one as free.
     [Fact]
     public void Non_text_content_parts_add_the_utf8_byte_length_of_their_json()
     {
@@ -203,7 +212,7 @@ public sealed class TokenEstimatorTests
             }),
         };
 
-        var estimate = new TokenEstimator(DefaultReserve, maxExactChars: 262_144).Estimate(body);
+        var estimate = new TokenEstimator(DefaultReserve, maxExactChars: 262_144, NoMargin).Estimate(body);
 
         Assert.Equal("""{"type":"image_url","image_url":{"url":""}}""".Length + dataUri.Length, estimate.PromptTokens);
     }
@@ -271,12 +280,12 @@ public sealed class TokenEstimatorTests
     [Fact]
     public void Text_beyond_the_exact_count_limit_is_bounded_by_its_utf8_byte_count()
     {
-        var estimator = new TokenEstimator(DefaultReserve, maxExactChars: 11);
+        var estimator = new TokenEstimator(DefaultReserve, maxExactChars: 11, NoMargin);
 
         // "hello world" (11 chars, 2 tokens) uses up the allowance; the same text again costs its 11 bytes.
         Assert.Equal(2 + 11, estimator.Estimate(Messages("hello world", "hello world")).PromptTokens);
         // A text longer than what is left is bounded as a whole: 7 chars × 3 bytes.
-        Assert.Equal(21, new TokenEstimator(DefaultReserve, maxExactChars: 3).Estimate(Messages("こんにちは世界")).PromptTokens);
+        Assert.Equal(21, new TokenEstimator(DefaultReserve, maxExactChars: 3, NoMargin).Estimate(Messages("こんにちは世界")).PromptTokens);
         // The allowance is per request, not per estimator.
         Assert.Equal(2, estimator.Estimate(Messages("hello world")).PromptTokens);
     }
@@ -286,7 +295,7 @@ public sealed class TokenEstimatorTests
     {
         var text = new string('a', 4 * 1024 * 1024);
 
-        var estimate = new TokenEstimator(DefaultReserve, maxExactChars: 262_144).Estimate(Messages(text));
+        var estimate = new TokenEstimator(DefaultReserve, maxExactChars: 262_144, NoMargin).Estimate(Messages(text));
 
         Assert.Equal(text.Length, estimate.PromptTokens);
     }
@@ -365,10 +374,10 @@ public sealed class TokenEstimatorTests
     public void Concurrent_estimates_agree_with_a_sequential_one()
     {
         var body = Body($$"""{"messages":[{"role":"user","content":{{Json(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 200)))}}}]}""");
-        var expected = new TokenEstimator(DefaultReserve, Unlimited).Estimate(body);
+        var expected = new TokenEstimator(DefaultReserve, Unlimited, NoMargin).Estimate(body);
 
         var results = new TokenEstimate[64];
-        Parallel.For(0, results.Length, i => results[i] = new TokenEstimator(DefaultReserve, Unlimited).Estimate(body));
+        Parallel.For(0, results.Length, i => results[i] = new TokenEstimator(DefaultReserve, Unlimited, NoMargin).Estimate(body));
 
         Assert.All(results, result => Assert.Equal(expected, result));
     }
@@ -378,7 +387,7 @@ public sealed class TokenEstimatorTests
     [InlineData(-1)]
     public void Default_reserve_must_be_positive(long reserve)
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => new TokenEstimator(reserve, Unlimited));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TokenEstimator(reserve, Unlimited, NoMargin));
     }
 
     [Theory]
@@ -386,7 +395,7 @@ public sealed class TokenEstimatorTests
     [InlineData(-1)]
     public void Exact_count_limit_must_be_positive(int chars)
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => new TokenEstimator(DefaultReserve, chars));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TokenEstimator(DefaultReserve, chars, NoMargin));
     }
 
     private static JsonObject Body(string json) => JsonNode.Parse(json)!.AsObject();

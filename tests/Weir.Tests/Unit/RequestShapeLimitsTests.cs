@@ -74,7 +74,7 @@ public sealed class RequestShapeLimitsTests
         var overLimit = Body(Messages(count: 1, content: Nested(depth - 2)));
 
         Assert.True(ChatRequest.TryParse(atLimit, DefaultLimits, out var request, out _));
-        _ = new TokenEstimator(512, 262_144).Estimate(request.Body);
+        _ = new TokenEstimator(512, 262_144, Defaults.PromptEstimate).Estimate(request.Body);
         Assert.NotEmpty(ProviderForwarder.Serialize(request.Body));
         Assert.False(ChatRequest.TryParse(overLimit, DefaultLimits, out _, out var error));
         Assert.Equal("invalid_request", error.Code.Value);
@@ -106,14 +106,16 @@ public sealed class RequestShapeLimitsTests
     {
         var body = WorstCaseBody(shape);
         Assert.True(body.Length <= MaxBodyBytes, $"{shape}: {body.Length} bytes");
-        var estimator = new TokenEstimator(512, Defaults.EstimatorExactCountMaxChars);
+        var estimator = new TokenEstimator(512, Defaults.EstimatorExactCountMaxChars, Defaults.PromptEstimate);
         // Warm the tokenizer and the JIT so that only the request's own allocations are measured.
         Assert.True(ChatRequest.TryParse(Body(Messages(1, "\"warm\"")), DefaultLimits, out var warm, out _));
+        _ = MeteredFields.TryCheck(warm.Body, out _);
         _ = estimator.Estimate(warm.Body);
         _ = ProviderForwarder.Serialize(warm.Body);
 
         var before = GC.GetAllocatedBytesForCurrentThread();
         Assert.True(ChatRequest.TryParse(body, DefaultLimits, out var request, out var error), error?.Message);
+        _ = MeteredFields.TryCheck(request.Body, out _);
         _ = estimator.Estimate(request.Body);
         _ = ProviderForwarder.Serialize(request.Body);
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;

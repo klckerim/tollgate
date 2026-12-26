@@ -108,6 +108,12 @@ public sealed partial class ChatCompletionHandler(
             return await RejectAsync(call, invalid);
         }
 
+        // Before anything is estimated: what Weir can't meter doesn't go upstream (ADR-0008).
+        if (!MeteredFields.TryCheck(request.Body, out var unmetered))
+        {
+            return await RejectAsync(call, ApiError.InvalidRequest(unmetered!));
+        }
+
         if (!aliases.TryGetTargets(request.Model, out var targets))
         {
             // The client's string stays out of the log: only configured aliases are recorded.

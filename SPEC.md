@@ -2,13 +2,13 @@
 
 > Every LLM call from my apps passes through it, gets metered, and is either let through or refused.
 
-Status: Draft v0.38 · Owner: Kerim · Last updated: 2026-12-26
+Status: Draft v0.39 · Owner: Kerim · Last updated: 2026-12-26
 
 ---
 
 ## 0. Product
 
-> **Weir: a self-hosted, OpenAI-compatible LLM gateway for small teams that never goes over its spending limit.**
+> **Weir: a self-hosted, OpenAI-compatible LLM gateway for small teams that reserves every request against a spending limit before it is sent.**
 
 Direction changed on 2026-12-26: Weir is a product that real clients use, not a demo. There is no deploy target for now; the goal is a gateway that runs locally (and later on a team's own machine) with real clients such as Open WebUI, editors and scripts pointed at it. Sections 1–14 describe what exists; where they still speak of demos, a public deploy or a daily *token* budget, this section says where the product is headed, and [`docs/ROADMAP.md`](docs/ROADMAP.md) holds the planned steps and their design.
 
@@ -17,10 +17,13 @@ Direction changed on 2026-12-26: Weir is a product that real clients use, not a 
 - One **operator** (the person who holds the admin key) runs it. Everyone else is a **key holder**: they get a key and a base URL and never see the Console.
 - Self-hosted: one gateway, one PostgreSQL, one Console, on the team's own machine. No SaaS, no telemetry leaves the machine unless the operator configures an OTLP endpoint.
 
-### What "never goes over its spending limit" means
-- Every request **reserves** its worst-case cost before it goes upstream and is refused if that reservation doesn't fit (§5.4). Concurrent requests can't jointly overspend (criterion 8).
+### What the spending limit guarantees, and what it doesn't
+- **Reserved first.** Every request reserves what it can cost before it goes upstream, and is refused if that doesn't fit (§5.4). Concurrent requests can't jointly reserve more than the limit (criterion 8).
+- **The prompt part is a measured margin, not a proof.** Weir counts the prompt with its own tokenizer and adds a margin for what the providers count differently. All 70 kinds of text measured on 2026-12-26 fit; rare languages and text crafted against the margin don't (ADR-0008).
+- **What can't be estimated isn't sent.** Images, audio, files, tools the provider runs itself, and any field Weir doesn't know → 400 (§5.1).
+- **If a request still costs more than it reserved**, the surplus is counted at settlement and can push the day over its limit. At worst by the sum of (real cost − reservation) over the requests running at that moment: if prompts cost 20 % more than reserved, a 200,000 limit ends at 240,000 at most, and only when all of it was held by prompts (§12). From then on every request gets `429 budget_exceeded` until 00:00 UTC. The surplus isn't carried into the next day.
 - The limit is meant to be **money** (USD, per day or month), not tokens: a token limit means a different amount of money for every model. Today the budget is still a daily token budget (§5.4); moving it to integer micro-USD is planned (roadmap step C2).
-- Today a response can still use more than its reservation when the client sends no completion limit (§12 "Budget overrun is possible"). Closing that gap (capping the completion upstream, §13) is roadmap step C1, the next one after the Open WebUI trial; until then the claim holds only for requests that send `max_completion_tokens` / `max_tokens`.
+- **The answer** is bounded only when the client sends `max_completion_tokens` / `max_tokens`. Without a limit it can use more than its reservation (§12); capping it upstream is part of roadmap step C1.
 - When Weir can't meter, it refuses: database unreachable → 503, nothing goes upstream unmetered (§5.1, §5.2).
 
 ### The operator's workflow
@@ -83,7 +86,7 @@ Explicitly out:
 - `stream: true` → `400 stream_not_supported` (comes in v1)
 - Dashboard UI and admin API (Console milestone, §14), tenant self-service (v1)
 - Caching, Redis, multi-replica correctness (v2)
-- Embeddings, images, audio. Unknown request fields (tools, response_format, …) are passed through untouched, with no special handling.
+- Embeddings, images, audio. Fields Weir knows (tools, response_format, sampling settings, …) go upstream as the client sent them; anything whose token cost it can't estimate is refused (§5.1, ADR-0008).
 
 ### Console — "see and test it end to end" (before deploy, ~1 week)
 - Weir Console (§14): a local, operator-only UI over read-only admin endpoints — requests table, tenant panel, Playground, chaos panel.
@@ -117,7 +120,14 @@ Health endpoints are mapped in **all** environments (the Aspire ServiceDefaults 
 
 Request handling:
 - A body larger than `MaxRequestBodyBytes` (config, default 4 MiB) → 413.
-- Parse the body with `System.Text.Json` (`JsonNode`) and keep unknown fields untouched.
+- Parse the body with `System.Text.Json` (`JsonNode`); the fields Weir doesn't interpret go upstream as the client sent them.
+- **Nothing goes upstream whose token cost Weir can't estimate** (ADR-0008). An allow-list on every level of the body (`Endpoints/MeteredFields.cs`); anything else → `400 invalid_request` that names the field, before the estimate and the reservation. Before this rule a 225-byte request with an image URL was billed 1,085 prompt tokens, and one with Groq's `browser_search` 4,468.
+  - *Top level:* `model`, `messages`, `stream`, `stream_options`, `n`, `max_completion_tokens`, `max_tokens`; sampling and output settings (`temperature`, `top_p`, `top_k`, `min_p`, `seed`, `stop`, `presence_penalty`, `frequency_penalty`, `logit_bias`, `logprobs`, `top_logprobs`, `verbosity`, `reasoning_effort`, `reasoning_format`, `include_reasoning`); `tools`, `tool_choice`, `functions`, `function_call`, `parallel_tool_calls`, `disable_tool_validation`, `response_format`; labels (`user`, `safety_identifier`, `metadata`, `store`, `service_tier`, `prompt_cache_key`, `prompt_cache_retention`). So `extra_body`, `cached_content`, `documents`, `search_settings`, `web_search_options`, `modalities`, `audio`, `prediction` and every other provider-specific field are refused.
+  - *Messages:* objects with `role`, `content`, `name`, `refusal`, `reasoning`, `reasoning_content`, `tool_call_id` (strings), `tool_calls`, `function_call` and `extra_content`. `content` is a string or an array of `{"type":"text","text":"…"}` parts (or `refusal` parts, the same way) with no other keys: image, audio, video and file parts are refused.
+  - *Tools:* `tools`, `tool_choice` and earlier `tool_calls` hold only `type: "function"`, which the client runs itself. Tools the provider runs (`browser_search`, `code_interpreter`, `mcp`, …) add their results to the prompt and are refused.
+  - *Schemas:* no `$ref` in `tools`, `functions` or `response_format`. Gemini writes out what a reference points to every time it is used: 928 bytes of nested references were billed 4,605 tokens. The client has to write out the definition.
+  - `extra_content` holds only Gemini's `google.thought_signature` (and `thought`), which Gemini requires back with every tool call.
+  - `null` and `[]` mean "not set" and always pass: SDKs send them when they replay an assistant message.
 - Before the tree is built, one pass with `Utf8JsonReader` counts the body's JSON values (every object, array, string, number and literal; property names don't count) and its nesting depth. More than `MaxRequestJsonValues` (config, default 100,000) values or nesting deeper than `MaxRequestJsonDepth` (config, default 64, at most 64: the body is serialized again for every upstream attempt, and System.Text.Json serializes 64 levels by default) → 400. Why: the tree costs ~100–250 bytes per value whatever the value holds, so its size follows the number of values, not the bytes; without the limit a 4 MiB body of tiny values became a 120–280 MiB tree (§12). 100,000 is well above legitimate large requests: 2,000 messages with tool calls plus 128 tool definitions are ~40,000 values (tested).
 - Per attempt, replace `model` (the alias) with the target's real model id. The body is serialized compactly with System.Text.Json's relaxed encoder: HTML-sensitive and non-ASCII characters stay raw UTF-8 instead of `\uXXXX` (the body is JSON for an API, never HTML; the default encoder made 4 MiB of `<` a 24 MiB payload, §12). Characters outside the Basic Multilingual Plane (emoji) are still written as surrogate escapes; System.Text.Json has no option to avoid that.
 - Completion budget for the estimate = (`max_completion_tokens` ?? `max_tokens` ?? `DefaultCompletionReserve` (config, default 512)) × `n` (default 1), saturating instead of overflowing. v0 does **not** inject a limit into the upstream request (see §13).
@@ -135,7 +145,7 @@ Errors use the OpenAI shape `{"error": {"message": "...", "type": "...", "code":
 
 | Status | `type` | `code` | When |
 |---|---|---|---|
-| 400 | `invalid_request_error` | `invalid_request` | Malformed JSON (including a string with an unpaired surrogate escape such as `\ud800`, which can be neither counted nor forwarded), more than `MaxRequestJsonValues` JSON values or nesting deeper than `MaxRequestJsonDepth`, missing `model` or `messages`, an invalid `max_completion_tokens` / `max_tokens` / `n` (§5.1), or a single request whose estimate exceeds the tenant's whole daily limit |
+| 400 | `invalid_request_error` | `invalid_request` | Malformed JSON (including a string with an unpaired surrogate escape such as `\ud800`, which can be neither counted nor forwarded), more than `MaxRequestJsonValues` JSON values or nesting deeper than `MaxRequestJsonDepth`, missing `model` or `messages`, a field, content part or tool whose token cost can't be estimated (§5.1), an invalid `max_completion_tokens` / `max_tokens` / `n`, or a single request whose estimate exceeds the tenant's whole daily limit |
 | 400 | `invalid_request_error` | `stream_not_supported` | `stream: true` (v0) |
 | 401 | `authentication_error` | `invalid_api_key` | Missing, unknown or inactive key |
 | 403 | `permission_error` | `model_not_allowed` | Alias exists but is not allowed for this tenant |
@@ -204,7 +214,15 @@ Middleware order on `/v1/*` (chat completions and models): forwarded headers →
 
 Day = UTC calendar day. Table: `daily_usage(tenant_id, day, used_tokens, reserved_tokens)`, primary key `(tenant_id, day)`.
 
-1. **Estimate** = prompt tokens (local tokenizer, `o200k_base`, text content of all messages, including the names and arguments of earlier tool calls; special-token text such as `<|endoftext|>` counts as ordinary text, because that is how a provider bills it) + completion budget (§5.1). `tools`, the deprecated `functions` (same schemas as `tools`), the deprecated `function_call` of earlier assistant messages (name + arguments, the predecessor of `tool_calls`), `response_format` and every content part that isn't text (images) add the UTF-8 byte length of their JSON, and so does a value that isn't a string where text belongs (a non-string `content`, text part `text`, or tool-call `name` / `arguments`): malformed content never counts as zero. For JSON text that is an upper bound on its tokens, for the same reason as below. For an image it isn't a token count at all: a base64 data URI is over-estimated, an image given by URL under-estimated (§12). Settlement corrects the total either way.
+1. **Estimate** = prompt + completion budget (§5.1). The prompt part is a local count plus a margin for what the providers count differently, measured on Groq and Gemini (ADR-0008):
+
+   `PromptEstimate.TokensPerRequest` (100) + `TokensPerMessage` (8) for each message and each earlier tool call + the cost of every text + the JSON size of everything else
+
+   - **A text costs** min(`TextFactor` (1.5) × its `o200k_base` tokens + 1 per digit + 1 per 16 repeated characters + 1 per change between space, tab and line feed + (UTF-8 bytes + 1) per other whitespace character, the text's UTF-8 bytes). Gemini counts every digit and every such change or character by itself. Special-token text such as `<|endoftext|>` counts as ordinary text, because that is how a provider bills it.
+   - **Texts are** `content` (string or text parts), `name`, `refusal`, `reasoning`, `reasoning_content` and `tool_call_id` of every message, and the names, arguments and ids of earlier tool calls. Each `role: "tool"` message also costs the most expensive name among the called tools, which Groq's template repeats in the header of the result.
+   - **The JSON size** (UTF-8 bytes) is counted for `tools`, `tool_choice`, `response_format`, the deprecated `functions` and `function_call`, `extra_content`, and any value that isn't a string where text belongs: malformed content never counts as zero. It is an upper bound on the tokens of JSON text, for the same reason as below.
+
+   It is a measured margin, not a proven bound (§12). Settlement corrects the total either way.
    Tokenizing costs CPU in proportion to the text, so only the first `EstimatorExactCountMaxChars` characters of a request (config, default 262,144; ~60–90 ms for adversarial input) are counted exactly. A text that doesn't fit in what is left of that allowance counts as its UTF-8 byte count — an upper bound, because `o200k_base` is a byte-level BPE whose every token covers at least one byte (proven by a test over the whole vocabulary). Only very large prompts are over-reserved, roughly 4× for English.
    If the estimate alone exceeds `daily_token_limit` → `400 invalid_request` (the request can never fit; a 429 with `Retry-After` would be misleading). This pre-check uses the cached tenant; the reserve statement checks the limit again and doesn't rely on it.
 2. **Reserve** — a single statement that creates today's row if needed and reserves in the same step. Each path does its own limit check: the `INSERT` path through `SELECT … WHERE`, the conflict path through `DO UPDATE … WHERE`.
@@ -252,7 +270,7 @@ Aliases (v0, checked 2026-12-21 against the providers' official pages, secondary
 
 Both aliases fall back to `gemini-3.5-flash-lite` (Stable): in the smoke test of 2026-12-23 it answered 8 of 8 calls once a connection existed, `gemini-helium` 2 of 8 (30 s timeouts after the body was sent, 503s), and `gemini-3.1-flash-lite` had been intermittent on 2026-12-21. `writer`'s fallback is therefore a smaller model than its primary: a reliable answer over a stronger one that often times out and is billed at the estimate (ADR-0003).
 
-All three can think; each reports its thinking tokens somewhere in `usage` (§5.4 step 3), and each accepts `reasoning_effort` to control the level, which Weir passes through untouched.
+All three can think; each reports its thinking tokens somewhere in `usage` (§5.4 step 3), and each accepts `reasoning_effort` to control the level, which Weir passes through.
 
 Configuration (`appsettings.json`; secrets from environment variables such as `Weir__Providers__primary__ApiKey`, locally from user-secrets):
 
@@ -275,6 +293,7 @@ Configuration (`appsettings.json`; secrets from environment variables such as `W
       { "Provider": "secondary", "Model": "gemini-3.5-flash-lite", "InputPer1M": 0.30, "OutputPer1M": 2.50 }
     ],
     "DefaultCompletionReserve": 512,
+    "PromptEstimate": { "TextFactor": 1.5, "TokensPerRequest": 100, "TokensPerMessage": 8 },
     "EstimatorExactCountMaxChars": 262144,
     "MaxRequestBodyBytes": 4194304,
     "MaxRequestJsonValues": 100000,
@@ -384,7 +403,8 @@ Integration tests: WebApplicationFactory + Testcontainers PostgreSQL + in-proces
 1. Missing / unknown / inactive key → 401 `invalid_api_key`. Database unreachable on a tenant-cache miss → 503 `service_unavailable`.
 2. Unknown alias → 404 `model_not_found`; alias not allowed → 403 `model_not_allowed`; `GET /v1/models` lists only the tenant's aliases.
 3. Malformed JSON, missing `model`/`messages`, or a body over `MaxRequestJsonValues` values or `MaxRequestJsonDepth` levels → 400 `invalid_request` (the shape check runs before the tree is built); `stream: true` → 400 `stream_not_supported`; body over `MaxRequestBodyBytes` → 413 `payload_too_large`.
-4. The upstream request carries the provider's key and never the client's key; only allow-listed headers are forwarded; `model` is rewritten to the target model id; unknown body fields arrive unchanged.
+4. The upstream request carries the provider's key and never the client's key; only allow-listed headers are forwarded; `model` is rewritten to the target model id; every other field arrives as the client sent it, numbers included.
+4b. **Nothing unmetered:** an image (remote URL or data URI), audio or file part, a tool the provider runs itself, a `$ref` in a schema, a provider-specific field (`extra_body`, `cached_content`, …), an unknown top-level or message field → 400 `invalid_request` that names it; nothing reserved, no upstream call, one log row. Nulls and empty arrays pass.
 
 **Budget and usage log**
 5. Valid request → 200, provider body unchanged, `x-weir-*` headers present, exactly one log row, `used_tokens` = actual usage, `reserved_tokens` back to 0.
@@ -494,10 +514,14 @@ Deliberately **not** used: MediatR/CQRS, a repository layer over EF Core, Clean 
 ## 12. Known limitations (v0) — copy into the README
 - **Single replica.** Rate limiter, tenant cache and startup migrations assume one instance. The gateway is a single point of failure.
 - **Thinking tokens make overrun the normal case.** Both Groq models think at their default level; `gemini-3.5-flash-lite` used about 7 thinking tokens for a one-sentence answer (2026-12-23); a one-line answer cost up to ~360 thinking tokens in the first smoke test (§5.4, `docs/pricing-sources.md`). A request without `max_tokens` reserves `DefaultCompletionReserve`, which thinking can exceed. Clients can lower thinking with `reasoning_effort`.
-- **Budget overrun is possible, and its bound is loose.** Actual usage can exceed the estimate: no completion limit is sent upstream, so a request without `max_tokens` reserves `DefaultCompletionReserve` but can produce up to the model's maximum output; non-OpenAI tokenizers and images given by URL add to the gap. The worst case per tenant is roughly (requests in flight at once) × (model's maximum output) — the RPM limit caps the arrival rate, not the overlap. `used` can go over the limit; later requests are then refused. `request_log.estimated_tokens` records the estimate so the gap can be measured (§13).
+- **Budget overrun is possible, and its bound is loose.** Actual usage can exceed the estimate: no completion limit is sent upstream, so a request without `max_tokens` reserves `DefaultCompletionReserve` but can produce up to the model's maximum output; a prompt can cost more than its margin (next point). The worst case per tenant is roughly (requests in flight at once) × (model's maximum output) — the RPM limit caps the arrival rate, not the overlap. `used` can go over the limit; later requests are then refused. `request_log.estimated_tokens` records the estimate so the gap can be measured (§13).
 - **Leaked reservations.** If the process dies between reserve and settle, or settlement fails, the reservation stays until the UTC day rolls over. It errs toward over-counting. A shutdown grace period ≥ 65 s (§9) keeps deploys from causing this, but doesn't cover crashes. (v2: reservation rows with a TTL.)
 - **Counted but maybe not billed.** An attempt that was sent and then timed out, broke off or lost its client is settled at the estimate, because the provider may have billed it (ADR-0003). If the provider didn't bill it, the tenant has lost that budget. With fallback, a request can cost up to (number of targets) × estimate. An unreliable provider therefore uses up tenants' budgets; the circuit breaker limits how often.
-- **Images are estimated by their bytes.** Images are outside v0's scope. A content part that isn't text counts as the UTF-8 length of its JSON, which isn't a token count. A base64 data URI is heavily over-estimated, so a request with a large inline image can be refused (400 over the daily limit, or 429) although its real cost would fit. An image given by URL is under-estimated, because only the URL's bytes count. Settlement uses the provider's reported usage either way.
+- **The prompt margin is measured, not proven.** A provider's tokenizer can split a text more finely than §5.4 assumes, or a provider can change its tokenizer or chat template. All 70 kinds of text measured on 2026-12-26 fit. On Gemini, Armenian cost about 1.16 times and Abkhaz about 2.05 times the text's share of the reservation, long runs of mixed punctuation up to 3.8 times and text crafted against the margin up to 6.7 times (ADR-0008); on Groq the text count is exact.
+  - **Worst case:** a request is admitted only while used + reserved ≤ limit, so once a surplus has pushed the day over its limit, only requests already in flight can add to it. The overshoot is at most the sum of (real cost − reservation) over the requests in flight at the last admission. If prompts cost ρ times their reservation that is at most (ρ − 1) × the daily limit: 20 % too little on a 200,000 limit ends at 240,000 or less. `ConcurrencyLimit.MaxRequests` and the models' context windows bound it further.
+  - **Afterwards** the tenant gets `429 budget_exceeded` until 00:00 UTC. The surplus isn't carried over, so a systematic deviation repeats every day until `PromptEstimate.TextFactor` is raised.
+- **No images, audio or files.** Their cost can't be read from the request (pixels, seconds and pages, not bytes), so they are refused (§5.1). The same goes for provider-specific options until somebody has checked what they cost.
+- **A model that searches or runs tools on its own must not be put behind an alias.** Nothing in the request shows it, so §5.1 can't refuse it, and the results are billed as prompt.
 - **Broken 2xx bodies are counted at the estimate.** A 2xx whose body isn't a JSON object is answered with 502 and settled at the estimate; the provider most likely billed the real amount. There is no fallback, to avoid a second bill.
 - **Client errors aren't tried elsewhere.** A provider 4xx other than 401/402/403/404/407/408/429 is returned to the client without fallback, though another provider might have accepted the request (provider-specific parameters, a different context window).
 - **One tenant can open a provider's circuit for everyone.** The breaker is per provider and shared by all tenants. A tenant that sends about `MinimumThroughput` (5) requests within `SamplingSeconds` (30 s) that make the provider fail in a way the breaker counts (time out past `AttemptSeconds`, provoke a 429 or 5xx) opens the circuit for every tenant for `BreakSeconds` (30 s), and can keep failing the half-open probe to hold it open. Per-tenant rate limiting (§5.3) does **not** prevent this: 5 requests in 30 s are below any sensible RPM limit. Accepted for v0, where tenants are few and known; the attacker pays its own estimates (ADR-0003). v2 idea: limit how much a single tenant's failures can contribute to a provider's breaker.
