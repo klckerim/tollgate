@@ -109,7 +109,7 @@ Explicitly out:
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/v1/chat/completions` | OpenAI request/response shape. `model` must be an alias allowed for the tenant. |
-| GET | `/v1/models` | OpenAI list shape: `{"object":"list","data":[{"id":"fast","object":"model","owned_by":"weir"}]}` — only the tenant's allowed aliases that exist in configuration. Counts against the tenant's RPM; writes no `request_log` row. |
+| GET | `/v1/models` | OpenAI list shape: `{"object":"list","data":[{"id":"fast","object":"model","created":0,"owned_by":"weir"}]}` — only the tenant's allowed aliases that exist in configuration. `created` is OpenAI's Unix-seconds field, which strict clients expect; an alias has no creation date, so it is always `0`. Counts against the tenant's RPM; writes no `request_log` row. |
 | GET | `/health/live` | Process is up. Used as the Container Apps liveness probe. |
 | GET | `/health/ready` | Database reachable. Used as the readiness probe. |
 

@@ -28,6 +28,10 @@ public sealed class ModelsEndpointTests(PostgresFixture postgres)
         {
             Assert.Equal("model", model.GetProperty("object").GetString());
             Assert.Equal("weir", model.GetProperty("owned_by").GetString());
+            // OpenAI's Model object carries `created` (Unix seconds); strict clients expect an integer. Weir has no
+            // creation date for an alias, so it is a fixed 0 (SPEC §5.1).
+            Assert.Equal(JsonValueKind.Number, model.GetProperty("created").ValueKind);
+            Assert.Equal(0L, model.GetProperty("created").GetInt64());
         });
     }
 }
