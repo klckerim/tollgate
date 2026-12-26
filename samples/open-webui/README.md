@@ -40,10 +40,16 @@ The key is typed into Open WebUI by hand and is never written to a file of this 
 
 Order of precedence: the model's value wins over the chat's, and the chat's over your own settings.
 
+## Turn Builtin Tools off on a small provider plan
+
+Open WebUI adds its own tool definitions to every chat sent from its UI. With them, one short message was about 8,500 tokens for Groq, over the 8,000 tokens per minute of its free plan, so the reply was Groq's `413 Request too large` (seen on 2026-12-26 with `fast` and `writer`). They also fill the budget: Weir counts tool definitions by their size in bytes, so it reserved about 41,900 tokens for that message, and a tenant with a smaller daily limit gets `400` for every message.
+
+Avatar → **Settings** → **Models** (admin section) → the model → **Capabilities** → **Builtin Tools**: off → **Save**. Do it for each alias you use. The same messages then reserve about 500 to 900 tokens.
+
 ## What to expect
 
 - Each reply is one row in the Weir Console (`http://localhost:5070`, Requests), with tokens, cost and the trace.
-- Open WebUI also sends **background requests** with the same key and model: chat titles, tags, follow-up suggestions. They spend the tenant's budget too, and show up as their own rows. Admins can switch them off in **Settings** → **System Model** (admin section).
+- Open WebUI also sends **background requests** with the same key and model: chat titles, tags, follow-up suggestions. They spend the tenant's budget too, and show up as their own rows. Admins can switch them off in **Settings** → **System Model** (admin section). They reserve budget while they run, so on a very small budget a background request can get your own message refused with `429`; sending it again works if budget is left.
 - A tenant over its budget gets `429 budget_exceeded`; Open WebUI shows the error text from Weir.
 
 ## Stop and clean up

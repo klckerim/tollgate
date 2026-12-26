@@ -31,7 +31,7 @@ A step is done only when `scripts/verify.sh full` is green **and** the owner has
 
 ## A1 — `/v1/models` compatibility
 
-Status: **built on `feat/open-webui-trial`, waiting for the owner's trial and approval.**
+Status: **done** on `feat/open-webui-trial`; tried in Open WebUI and approved by the owner on 2026-12-26.
 
 - Today: `GET /v1/models` returns the tenant's allowed aliases that exist in configuration, `{"object":"list","data":[{"id","object":"model","owned_by":"weir"}]}`. It counts against the tenant's RPM and writes no log row (SPEC §5.1).
 - Gap: OpenAI's Model object also has `created` (Unix seconds). Strict clients and SDK types expect it.
@@ -40,7 +40,7 @@ Status: **built on `feat/open-webui-trial`, waiting for the owner's trial and ap
 
 ## A3 — Open WebUI sample
 
-Status: **built on `feat/open-webui-trial` (`samples/open-webui/`), waiting for the owner's trial and approval.**
+Status: **done** on `feat/open-webui-trial` (`samples/open-webui/`); tried and approved by the owner on 2026-12-26. What the trial showed is in PROGRESS.md.
 
 - `samples/open-webui/docker-compose.yml` + `samples/open-webui/README.md`.
 - **A sample compose file, not an AppHost resource.** Open WebUI is a client, not part of the product; its image is large and would start on every development run on an 18 GB machine; and a separate compose file shows exactly how a real team connects a client (base URL + key), which is what the product needs to prove. It also keeps Open WebUI's own state (users, chats) out of the AppHost's lifecycle.
